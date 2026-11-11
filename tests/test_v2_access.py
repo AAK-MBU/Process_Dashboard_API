@@ -196,3 +196,58 @@ def test_v1_is_not_filtered(client, keys, world):
     response = client.get("/api/v1/runs/overview", headers=headers(keys["user"]))
     assert response.status_code == 200
     assert response.json()["total"] == 2
+
+
+def test_run_without_case_only_visible_via_participant(client, keys, world):
+    no_case = world.run("e1")
+    world.run("e2", case="S-1")
+    world.sbsys("AZ1", "S-1")
+    world.sbsys("AZ1", "")  # en tom sag i adgangstabellen må ikke matche kørsler uden sag
+    world.sbsys("AZ2", "S-1")
+
+    assert no_case not in _ids(client.get(OVERVIEW, headers=headers(keys["user"], "AZ1")))
+    world.participant(no_case, "AZ1")
+    response = client.get(OVERVIEW, headers=headers(keys["user"], "AZ1"))
+    assert no_case in _ids(response)
+    row = next(item for item in response.json()["items"] if item["id"] == no_case)
+    assert row["sbsys_case_id"] is None
+    assert row["access"]["sources"] == ["participant"]
+
+
+def test_filter_on_sbsys_case_id(client, keys, world):
+    a = world.run("e1", case="S-1")
+    b = world.run("e2", case="S-1")
+    world.run("e3", case="S-2")
+    world.sbsys("AZ1", "S-1")
+    world.sbsys("AZ1", "S-2")
+    response = client.get(
+        OVERVIEW, params={"sbsys_case_id": "S-1"}, headers=headers(keys["user"], "AZ1")
+    )
+    assert _ids(response) == {a, b}
+    assert response.json()["total"] == 2
+
+
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+def test_sort_on_sbsys_case_id(client, keys, world, direction):
+    for case in ["S-2", "S-3", "S-1"]:
+        world.run(f"e-{case}", case=case)
+        world.sbsys("AZ1", case)
+    response = client.get(
+        OVERVIEW,
+        params={"order_by": "sbsys_case_id", "sort_direction": direction},
+        headers=headers(keys["user"], "AZ1"),
+    )
+    cases = [item["sbsys_case_id"] for item in response.json()["items"]]
+    assert cases == sorted(cases, reverse=direction == "desc")
+
+
+def test_v1_returns_and_filters_sbsys_case_id(client, keys, world):
+    a = world.run("e1", case="S-1")
+    world.run("e2")
+    v1 = headers(keys["user"])
+    overview = client.get("/api/v1/runs/overview", params={"sbsys_case_id": "S-1"}, headers=v1)
+    assert [item["id"] for item in overview.json()["items"]] == [a]
+    assert overview.json()["items"][0]["sbsys_case_id"] == "S-1"
+    listed = client.get("/api/v1/runs/", params={"sbsys_case_id": "S-1"}, headers=v1)
+    assert [item["id"] for item in listed.json()["items"]] == [a]
+    assert client.get(f"/api/v1/runs/{a}", headers=v1).json()["sbsys_case_id"] == "S-1"

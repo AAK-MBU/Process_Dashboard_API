@@ -43,6 +43,9 @@ def test_case_mapping_lifecycle(client, keys, world):
 
     assert client.delete(f"/api/v2/runs/{run}/case", headers=admin).status_code == 204
     assert client.get(f"/api/v2/runs/{run}/case", headers=admin).status_code == 404
+    assert client.delete(f"/api/v2/runs/{run}/case", headers=admin).status_code == 404
+    blank = client.put(f"/api/v2/runs/{run}/case", json={"sbsys_case_id": "  "}, headers=admin)
+    assert blank.status_code == 400
     assert (
         client.put(
             "/api/v2/runs/999999/case", json={"sbsys_case_id": "S-1"}, headers=admin
@@ -62,6 +65,13 @@ def test_create_run_with_case_then_visible_via_mock_access(client, keys, world):
     run = created.json()
     assert run["sbsys_case_id"] == "S-7"
     assert len(run["steps"]) == 3
+
+    blank = client.post(
+        "/api/v2/runs/",
+        json={"entity_id": "e2", "process_id": world.process.id, "sbsys_case_id": " "},
+        headers=admin,
+    )
+    assert blank.status_code == 400
 
     added = client.post(
         "/api/v2/mock/sbsys-access",

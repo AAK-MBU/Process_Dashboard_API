@@ -1,15 +1,15 @@
 """Modeller for adgangsstyring i API v2.
 
-Tre tabeller afgør, hvilke kørsler en bruger (identificeret ved az-ident) kan se:
+Kørslens SBSYS-sagsid står i ``process_run.sbsys_case_id``. To tabeller afgør, hvilke
+kørsler en bruger (identificeret ved az-ident) kan se:
 
-- ``process_run_case`` knytter en kørsel til et SBSYS-sagsid.
 - ``mock_sbsys_case_access`` er en lokal stand-in for SBSYS' adgangstabel: én række
   pr. (az-ident, sagsid), som brugeren har adgang til i SBSYS.
 - ``process_run_participant`` er workflowets egen deltagertabel: personer, der er
   tilknyttet en kørsel eller et bestemt step i den, uanset sagsadgang.
 
 En kørsel er synlig, når brugeren har adgang til kørslens sag i SBSYS-tabellen ELLER
-står som aktiv deltager på kørslen.
+står som aktiv deltager på kørslen. En kørsel uden sagsid kan kun ses via deltagertabellen.
 """
 
 import re
@@ -53,15 +53,6 @@ class AccessSource(str, Enum):
 
     SBSYS = "sbsys"
     PARTICIPANT = "participant"
-
-
-class ProcessRunCase(TimestampsMixin, table=True):
-    """Kobling mellem en kørsel og den SBSYS-sag, kørslen hører til (højst én pr. kørsel)."""
-
-    __tablename__ = "process_run_case"
-
-    run_id: int = Field(foreign_key="process_run.id", primary_key=True)
-    sbsys_case_id: str = Field(max_length=100, index=True)
 
 
 class SbsysCaseAccessMock(SQLModel, table=True):
@@ -184,14 +175,12 @@ class ProcessRunCreateV2(ProcessRunCreate):
 
 
 class ProcessRunListItemV2(ProcessRunListItem):
-    """Overbliksrække med SBSYS-sag og den kaldende brugers adgangsveje."""
+    """Overbliksrække med den kaldende brugers adgangsveje."""
 
-    sbsys_case_id: str | None = None
     access: RunAccessInfo = Field(default_factory=RunAccessInfo)
 
 
 class ProcessRunDetailV2(ProcessRunPublic):
-    """En kørsel med steps, SBSYS-sag og den kaldende brugers adgangsveje."""
+    """En kørsel med steps og den kaldende brugers adgangsveje."""
 
-    sbsys_case_id: str | None = None
     access: RunAccessInfo = Field(default_factory=RunAccessInfo)

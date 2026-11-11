@@ -22,7 +22,6 @@ from app.models import (
     ParticipantCreate,
     ParticipantStepAccess,
     ProcessRun,
-    ProcessRunCase,
     ProcessRunParticipant,
     ProcessStep,
     RunAccessInfo,
@@ -70,13 +69,9 @@ class RunAccessService:
         """WHERE-betingelse på ``ProcessRun``: SBSYS-adgang ELLER aktiv deltager."""
         now = now or _now()
         via_sbsys = (
-            select(ProcessRunCase.run_id)
-            .join(
-                SbsysCaseAccessMock,
-                SbsysCaseAccessMock.sbsys_case_id == ProcessRunCase.sbsys_case_id,
-            )
+            select(SbsysCaseAccessMock.az_ident)
             .where(
-                ProcessRunCase.run_id == ProcessRun.id,
+                SbsysCaseAccessMock.sbsys_case_id == ProcessRun.sbsys_case_id,
                 SbsysCaseAccessMock.az_ident == az_ident,
             )
             .exists()
@@ -104,14 +99,6 @@ class RunAccessService:
         )
         return self.db.exec(statement).first() is not None
 
-    def case_ids(self, run_ids: Iterable[int]) -> dict[int, str]:
-        """SBSYS-sagsid pr. kørsel for de kørsler, der har et."""
-        ids = list(run_ids)
-        if not ids:
-            return {}
-        rows = self.db.exec(select(ProcessRunCase).where(ProcessRunCase.run_id.in_(ids))).all()
-        return {row.run_id: row.sbsys_case_id for row in rows}
-
     def access_info(self, az_ident: str, run_ids: Iterable[int]) -> dict[int, RunAccessInfo]:
         """Adgangsveje pr. kørsel for az-identet. Kørsler uden adgang får en tom info."""
         ids = list(run_ids)
@@ -120,12 +107,12 @@ class RunAccessService:
             return info
 
         sbsys_runs = self.db.exec(
-            select(ProcessRunCase.run_id)
+            select(ProcessRun.id)
             .join(
                 SbsysCaseAccessMock,
-                SbsysCaseAccessMock.sbsys_case_id == ProcessRunCase.sbsys_case_id,
+                SbsysCaseAccessMock.sbsys_case_id == ProcessRun.sbsys_case_id,
             )
-            .where(ProcessRunCase.run_id.in_(ids), SbsysCaseAccessMock.az_ident == az_ident)
+            .where(ProcessRun.id.in_(ids), SbsysCaseAccessMock.az_ident == az_ident)
         ).all()
         for run_id in sbsys_runs:
             info[run_id].sources.append(AccessSource.SBSYS)
@@ -178,38 +165,38 @@ class RunAccessService:
             raise RunNotFoundError(run_id)
         return run
 
-    def get_case(self, run_id: int) -> ProcessRunCase:
-        """Kørslens sagskobling.
+    def get_case(self, run_id: int) -> str:
+        """Kørslens SBSYS-sagsid.
 
         Raises:
-            ResourceNotFoundError: Hvis kørslen ikke findes eller ikke er knyttet til en sag
+            ResourceNotFoundError: Hvis kørslen ikke findes eller ikke har et sagsid
         """
-        self._get_run(run_id)
-        link = self.db.get(ProcessRunCase, run_id)
-        if not link:
+        run = self._get_run(run_id)
+        if not run.sbsys_case_id:
             raise ResourceNotFoundError("Run case link", run_id)
-        return link
+        return run.sbsys_case_id
 
-    def set_case(self, run_id: int, sbsys_case_id: str) -> ProcessRunCase:
-        """Knyt kørslen til en SBSYS-sag. En eksisterende kobling overskrives."""
-        self._get_run(run_id)
+    def set_case(self, run_id: int, sbsys_case_id: str) -> str:
+        """Sæt kørslens SBSYS-sagsid. Et eksisterende sagsid overskrives."""
+        run = self._get_run(run_id)
         case_id = sbsys_case_id.strip()
         if not case_id:
             raise ValueError("sbsys_case_id cannot be empty")
-        link = self.db.get(ProcessRunCase, run_id)
-        if link:
-            link.sbsys_case_id = case_id
-        else:
-            link = ProcessRunCase(run_id=run_id, sbsys_case_id=case_id)
-        self.db.add(link)
+        run.sbsys_case_id = case_id
+        self.db.add(run)
         self.db.commit()
-        self.db.refresh(link)
-        return link
+        return case_id
 
     def clear_case(self, run_id: int) -> None:
-        """Fjern kørslens sagskobling."""
-        link = self.get_case(run_id)
-        self.db.delete(link)
+        """Nulstil kørslens SBSYS-sagsid.
+
+        Raises:
+            ResourceNotFoundError: Hvis kørslen ikke findes eller ikke har et sagsid
+        """
+        self.get_case(run_id)
+        run = self._get_run(run_id)
+        run.sbsys_case_id = None
+        self.db.add(run)
         self.db.commit()
 
     def list_participants(self, run_id: int) -> list[ProcessRunParticipant]:

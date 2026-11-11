@@ -24,6 +24,7 @@ SORTABLE_RUN_COLUMNS = frozenset(
         "process_id",
         "entity_id",
         "entity_name",
+        "sbsys_case_id",
         "status",
         "started_at",
         "finished_at",
@@ -319,6 +320,7 @@ class ProcessRunService:
         is_neutralized: bool | None = None,
         created_after: str | None = None,
         created_before: str | None = None,
+        sbsys_case_id: str | None = None,
     ):
         """
         Build a filtered and sorted SQLModel statement for process runs.
@@ -331,6 +333,7 @@ class ProcessRunService:
             q: Free text, matched against entity_id, entity_name and the run's
                 top-level metadata values
             is_neutralized: If set, only runs with this neutralization state
+            sbsys_case_id: If set, only runs linked to this SBSYS case id (exact match)
 
         Returns:
             SQLModel Select statement with all filters and sorting applied
@@ -356,6 +359,8 @@ class ProcessRunService:
             statement, started_after, started_before, finished_after, finished_before
         )
         statement = self._apply_created_filters(statement, created_after, created_before)
+        if sbsys_case_id:
+            statement = statement.where(ProcessRun.sbsys_case_id == sbsys_case_id.strip())
         statement = self._apply_metadata_filters(statement, meta_filter)
         statement = self._apply_failed_at_filter(statement, failed_at)
         statement = self._apply_search(statement, q)

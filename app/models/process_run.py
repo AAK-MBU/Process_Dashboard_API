@@ -52,6 +52,12 @@ class ProcessRunBase(SQLModel):
     meta: dict[str, Any] = Field(default_factory=dict, sa_column=Column(UnicodeJSON))
     entity_id: str = Field(index=True, max_length=100)
     entity_name: str | None = Field(default=None, max_length=255)
+    sbsys_case_id: str | None = Field(
+        default=None,
+        index=True,
+        max_length=100,
+        description="SBSYS-sagsid, kørslen hører til",
+    )
     status: ProcessRunStatus = Field(default=ProcessRunStatus.PENDING, index=True, max_length=25)
     started_at: datetime | None = Field(default=None)
     finished_at: datetime | None = Field(default=None)
@@ -276,6 +282,7 @@ class ProcessRunListItem(SQLModel):
     process_name: str | None = None
     entity_id: str
     entity_name: str | None = None
+    sbsys_case_id: str | None = None
     status: ProcessRunStatus
     meta: dict[str, Any] = Field(default_factory=dict)
     started_at: datetime | None = None

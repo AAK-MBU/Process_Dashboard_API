@@ -123,7 +123,11 @@ CORS_ORIGINS='["http://localhost:3000","http://localhost:8080"]'
 
 `/api/v2` runs next to `/api/v1` and returns only the runs a given user may see. Every call needs `X-API-Key`; user-facing calls also need `X-AZ-Ident` (the user's az-ident, case-insensitive). A missing or invalid `X-AZ-Ident` returns 400.
 
-A run is visible when **either** the user has access to the run's SBSYS case (looked up in `mock_sbsys_case_access`, a stand-in for SBSYS' access table) **or** the user is an active participant on the run (`process_run_participant`, optionally limited to one step and a validity period). The check is part of the database query, so pagination and `total` only count visible runs. A run the user cannot see returns 404.
+Each run has an optional SBSYS case id in `process_run.sbsys_case_id`. A run is visible when **either** the user has access to that case (looked up in `mock_sbsys_case_access`, a stand-in for SBSYS' access table) **or** the user is an active participant on the run (`process_run_participant`, optionally limited to one step and a validity period). A run without a case id is only visible through the participant table. The check is part of the database query, so pagination and `total` only count visible runs. A run the user cannot see returns 404.
+
+`sbsys_case_id` is also returned by the v1 run endpoints, can be filtered on with `sbsys_case_id=` (exact match) and sorted on with `order_by=sbsys_case_id`, in v1 and v2.
+
+> **Migration required before deploy.** `create_all` does not add columns to an existing table. Run `scripts/migrations/002_add_sbsys_case_id_to_process_run.sql` (idempotent) against the database before deploying; without the column every query on `process_run` fails, including all of `/api/v1`. See `scripts/migrations/README.md`.
 
 | Method | Path | Key | Purpose |
 |---|---|---|---|
@@ -131,7 +135,7 @@ A run is visible when **either** the user has access to the run's SBSYS case (lo
 | GET | `/api/v2/runs/{run_id}` | any | One visible run with steps, `sbsys_case_id` and `access` |
 | GET | `/api/v2/me/access` | any | The caller's SBSYS cases, participant runs and visible run count |
 | POST | `/api/v2/runs/` | admin | Create a run with steps, optionally with `sbsys_case_id` |
-| GET / PUT / DELETE | `/api/v2/runs/{run_id}/case` | admin | Read, set or remove the run's SBSYS case id |
+| GET / PUT / DELETE | `/api/v2/runs/{run_id}/case` | admin | Read, set or clear the run's `sbsys_case_id` |
 | GET / POST | `/api/v2/runs/{run_id}/participants` | admin | List or add participants (`az_ident`, `step_id`, `access`: `view`/`act`, `valid_from`, `valid_to`) |
 | DELETE | `/api/v2/runs/{run_id}/participants/{participant_id}` | admin | Remove a participant |
 | GET / POST / DELETE | `/api/v2/mock/sbsys-access` | admin | Maintain the mock SBSYS access table |

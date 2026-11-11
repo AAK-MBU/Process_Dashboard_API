@@ -23,7 +23,6 @@ from app.models import (  # noqa: E402
     ApiKeyCreate,
     Process,
     ProcessRun,
-    ProcessRunCase,
     ProcessRunParticipant,
     ProcessStep,
     SbsysCaseAccessMock,
@@ -88,7 +87,8 @@ class World:
             ProcessRunCreate(entity_id=entity, process_id=self.process.id)
         )
         if case:
-            self.db.add(ProcessRunCase(run_id=run.id, sbsys_case_id=case))
+            run.sbsys_case_id = case
+            self.db.add(run)
             self.db.commit()
         return run.id
 

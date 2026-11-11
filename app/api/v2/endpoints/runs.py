@@ -67,15 +67,9 @@ def list_accessible_runs_overview(
     )
 
     def transform(runs: Sequence[ProcessRun]) -> list[ProcessRunListItemV2]:
-        run_ids = [run.id for run in runs]
-        cases = access.case_ids(run_ids)
-        info = access.access_info(az_ident, run_ids)
+        info = access.access_info(az_ident, [run.id for run in runs])
         return [
-            ProcessRunListItemV2(
-                **item.model_dump(),
-                sbsys_case_id=cases.get(item.id),
-                access=info[item.id],
-            )
+            ProcessRunListItemV2(**item.model_dump(), access=info[item.id])
             for item in _to_list_items(runs)
         ]
 
@@ -97,18 +91,18 @@ def create_run(
     admin_key: RequireAdminKey,
 ) -> ProcessRunDetailV2:
     """Opret kørslen med steps, og knyt den til sagen, hvis sbsys_case_id er givet."""
+    case_id = None
+    if body.sbsys_case_id is not None:
+        case_id = body.sbsys_case_id.strip()
+        if not case_id:
+            raise HTTPException(status_code=400, detail="sbsys_case_id cannot be empty")
     run = run_service.create_run_with_steps(
         ProcessRunCreate.model_validate(body.model_dump(exclude={"sbsys_case_id"}))
     )
-    case_id = None
-    if body.sbsys_case_id:
-        try:
-            case_id = access.set_case(run.id, body.sbsys_case_id).sbsys_case_id
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
-    detail = ProcessRunDetailV2.model_validate(run, from_attributes=True)
-    detail.sbsys_case_id = case_id
-    return detail
+    if case_id:
+        access.set_case(run.id, case_id)
+        run_service.db.refresh(run)
+    return ProcessRunDetailV2.model_validate(run, from_attributes=True)
 
 
 @router.get(
@@ -128,7 +122,6 @@ def get_accessible_run(
         raise HTTPException(status_code=404, detail="Process run not found")
     run = session.get(ProcessRun, run_id)
     detail = ProcessRunDetailV2.model_validate(run, from_attributes=True)
-    detail.sbsys_case_id = access.case_ids([run_id]).get(run_id)
     detail.access = access.access_info(az_ident, [run_id])[run_id]
     return detail
 
@@ -142,8 +135,7 @@ def get_run_case(
     run_id: int, access: RunAccessServiceDep, admin_key: RequireAdminKey
 ) -> RunCasePublic:
     """Hent kørslens sagskobling (404, hvis den ikke er knyttet til en sag)."""
-    link = access.get_case(run_id)
-    return RunCasePublic(run_id=link.run_id, sbsys_case_id=link.sbsys_case_id)
+    return RunCasePublic(run_id=run_id, sbsys_case_id=access.get_case(run_id))
 
 
 @router.put(
@@ -156,10 +148,10 @@ def set_run_case(
 ) -> RunCasePublic:
     """Opret eller erstat kørslens sagskobling."""
     try:
-        link = access.set_case(run_id, body.sbsys_case_id)
+        case_id = access.set_case(run_id, body.sbsys_case_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return RunCasePublic(run_id=link.run_id, sbsys_case_id=link.sbsys_case_id)
+    return RunCasePublic(run_id=run_id, sbsys_case_id=case_id)
 
 
 @router.delete(
