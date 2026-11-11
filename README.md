@@ -119,6 +119,45 @@ CORS_ORIGINS='["http://localhost:3000","http://localhost:8080"]'
 
 ---
 
+## **API v2 (experimental): access-scoped runs**
+
+`/api/v2` runs next to `/api/v1` and returns only the runs a given user may see. Every call needs `X-API-Key`; user-facing calls also need `X-AZ-Ident` (the user's az-ident, case-insensitive). A missing or invalid `X-AZ-Ident` returns 400.
+
+A run is visible when **either** the user has access to the run's SBSYS case (looked up in `mock_sbsys_case_access`, a stand-in for SBSYS' access table) **or** the user is an active participant on the run (`process_run_participant`, optionally limited to one step and a validity period). The check is part of the database query, so pagination and `total` only count visible runs. A run the user cannot see returns 404.
+
+| Method | Path | Key | Purpose |
+|---|---|---|---|
+| GET | `/api/v2/runs/overview` | any | Visible runs as table rows; same filters, sorting and pagination as `/api/v1/runs/overview`. Each row adds `sbsys_case_id` and `access` (`sources`: `sbsys`/`participant`, plus the participant steps) |
+| GET | `/api/v2/runs/{run_id}` | any | One visible run with steps, `sbsys_case_id` and `access` |
+| GET | `/api/v2/me/access` | any | The caller's SBSYS cases, participant runs and visible run count |
+| POST | `/api/v2/runs/` | admin | Create a run with steps, optionally with `sbsys_case_id` |
+| GET / PUT / DELETE | `/api/v2/runs/{run_id}/case` | admin | Read, set or remove the run's SBSYS case id |
+| GET / POST | `/api/v2/runs/{run_id}/participants` | admin | List or add participants (`az_ident`, `step_id`, `access`: `view`/`act`, `valid_from`, `valid_to`) |
+| DELETE | `/api/v2/runs/{run_id}/participants/{participant_id}` | admin | Remove a participant |
+| GET / POST / DELETE | `/api/v2/mock/sbsys-access` | admin | Maintain the mock SBSYS access table |
+
+```bash
+curl -H "X-API-Key: $KEY" -H "X-AZ-Ident: AZ90011" \
+     "http://localhost:8000/api/v2/runs/overview?run_status=failed"
+```
+
+v2 decides what a user can **see**; it does not yet restrict what a user can **do**.
+
+Seed a demo scenario (two AF groups, schools A–D, school leaders, AF staff and PUF participants with made-up az-idents) into the configured database:
+
+```bash
+uv run python scripts/seed_v2_demo.py
+```
+
+Run the v2 tests (against a temporary SQLite database, no SQL Server needed):
+
+```bash
+uv sync --extra dev
+uv run pytest
+```
+
+---
+
 ## **Authentication & Authorization**
 
 ### **Access Control Model**

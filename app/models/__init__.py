@@ -1,5 +1,25 @@
 """Database models and schemas for the Process Dashboard API."""
 
+from app.models.access import (
+    AccessSource,
+    ParticipantAccess,
+    ParticipantCreate,
+    ParticipantPublic,
+    ParticipantStepAccess,
+    ProcessRunCase,
+    ProcessRunCreateV2,
+    ProcessRunDetailV2,
+    ProcessRunListItemV2,
+    ProcessRunParticipant,
+    RunAccessInfo,
+    RunCasePublic,
+    RunCaseSet,
+    SbsysAccessCreate,
+    SbsysAccessPublic,
+    SbsysCaseAccessMock,
+    UserAccessSummary,
+    normalize_az_ident,
+)
 from app.models.api_key import (
     ApiKey,
     ApiKeyBase,
@@ -41,6 +61,25 @@ from app.models.retention import (
 from app.models.search import MatchedField
 
 __all__ = [
+    # Access (v2)
+    "AccessSource",
+    "ParticipantAccess",
+    "ParticipantCreate",
+    "ParticipantPublic",
+    "ParticipantStepAccess",
+    "ProcessRunCase",
+    "ProcessRunCreateV2",
+    "ProcessRunDetailV2",
+    "ProcessRunListItemV2",
+    "ProcessRunParticipant",
+    "RunAccessInfo",
+    "RunCasePublic",
+    "RunCaseSet",
+    "SbsysAccessCreate",
+    "SbsysAccessPublic",
+    "SbsysCaseAccessMock",
+    "UserAccessSummary",
+    "normalize_az_ident",
     # Audit Log
     "AuditLog",
     "AuditLogPublic",
@@ -98,3 +137,4 @@ ProcessStepPublic.model_rebuild()
 ProcessRunPublic.model_rebuild()
 ProcessStepRunPublic.model_rebuild()
 AuditLog.model_rebuild()
+ProcessRunDetailV2.model_rebuild()

@@ -24,6 +24,7 @@ class Settings(BaseSettings):
 
     # API settings
     API_V1_PREFIX: str = "/api/v1"
+    API_V2_PREFIX: str = "/api/v2"
 
     # Database settings - Full connection string
     DATABASE_URL: str | None = Field(default=None, description="Full database connection URL")

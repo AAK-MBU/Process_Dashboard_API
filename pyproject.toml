@@ -29,6 +29,7 @@ dependencies = [
 dev = [
     "ruff>=0.1.0",
     "mypy>=1.7.0",
+    "pytest>=9.2.0",
 ]
 
 [build-system]

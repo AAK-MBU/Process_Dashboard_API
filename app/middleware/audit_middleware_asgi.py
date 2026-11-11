@@ -28,7 +28,7 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
         start_time = time.time()
 
         # Extract request information
-        user_email = request.headers.get("x-user")
+        user_email = request.headers.get("x-user") or request.headers.get("x-az-ident")
         action = request.headers.get("x-action")
 
         # Get API key info

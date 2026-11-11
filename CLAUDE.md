@@ -32,7 +32,7 @@ docker compose up -d
 uv run python scripts/update_version.py [patch|minor|major|X.Y.Z]
 ```
 
-There is **no test suite** in this repo. The README references some scripts (`scripts/migrate_db.py`, `scripts/add_api_key_roles.py`) that do not exist; the actual scripts are `update_version.py`, `docker_setup_api_keys.py`, and shell/PowerShell API-key setup helpers. Tables are auto-created at startup via `SQLModel.metadata.create_all` (no Alembic migrations).
+Tests live in `tests/` and run with `uv run pytest`. They cover API v2 only and run against a temporary SQLite file (`tests/conftest.py` sets `DATABASE_URL` before importing the app), so filters that need SQL Server functions (`q`, `meta_filter`, `meta.<field>` sorting, `duration` sorting) are not exercised. The README references some scripts (`scripts/migrate_db.py`, `scripts/add_api_key_roles.py`) that do not exist; the actual scripts are `update_version.py`, `docker_setup_api_keys.py`, and shell/PowerShell API-key setup helpers. Tables are auto-created at startup via `SQLModel.metadata.create_all` (no Alembic migrations).
 
 **mypy baseline is not clean** — the repo carries ~100 pre-existing errors, almost all SQLModel false positives where `mypy` doesn't see SQLAlchemy column operators on `T | None` fields (e.g. `Item "datetime" of "datetime | None" has no attribute "is_"` on `Process.deleted_at.is_(None)`). These are **not suppressed**; don't chase them. Only worry about *new* error kinds your change introduces.
 
@@ -53,6 +53,17 @@ Layered FastAPI app. Request flow: **endpoint → service → model**, with cros
 - **`app/models/`** — SQLModel table models plus their Pydantic create/read/update schemas, colocated per entity (`process.py`, `process_run.py`, `process_step.py`, `process_step_run.py`). `enums.py` defines `StepRunStatus` and `ProcessRunStatus`. `base.py` has the `TimestampsMixin`.
 
 - **`app/db/database.py`** — single `engine` (pool_size 10, max_overflow 20, `pool_pre_ping`). Connection URL comes from `DATABASE_URL` or is assembled from individual `DATABASE_*` settings. `SessionDep` / `get_session` provide per-request sessions.
+
+### API v2 — access-scoped runs (experimental)
+
+`/api/v2` (`app/api/v2/`) sits next to v1 and leaves v1 unchanged. It is mounted with the same `verify_api_key` router dependency. User-facing v2 calls also require an `X-AZ-Ident` header (normalised by `normalize_az_ident`: trimmed, upper-cased, 1–50 of `[A-Za-z0-9._-]`; missing or invalid → 400), and only return runs that az-ident may see.
+
+- **Tables** (`app/models/access.py`, created by `create_all`; no existing table is altered): `process_run_case` (run → SBSYS case id, at most one per run), `mock_sbsys_case_access` (stand-in for SBSYS' access table: `(az_ident, sbsys_case_id)`), `process_run_participant` (az-ident attached to a run or one of its steps, `access` = `view|act`, optional `valid_from`/`valid_to` in naive UTC).
+- **Rule**: a run is visible when the az-ident has access to the run's case in `mock_sbsys_case_access` **or** is an active participant. `RunAccessService.accessible_clause` (`app/services/access_service.py`) builds this as two `EXISTS` subqueries on `process_run.id`, so the filter is part of the paginated query and `total` only counts visible runs. Every v2 read goes through it; a run the caller cannot see is a 404, identical to a missing run.
+- **Endpoints**: `GET /runs/overview` (v1 `RunFilters` + access filter; rows add `sbsys_case_id` and `access` = sources + participant steps), `GET /runs/{id}`, `GET /me/access`. Admin key only: `POST /runs/` (optional `sbsys_case_id`), `GET|PUT|DELETE /runs/{id}/case`, `GET|POST /runs/{id}/participants`, `DELETE /runs/{id}/participants/{participant_id}`, `GET|POST|DELETE /mock/sbsys-access`.
+- v2 decides visibility only. What a user may do (roles, `act` on a step) is not enforced yet.
+- The audit middleware logs `X-AZ-Ident` as the user when `x-user` is absent.
+- `scripts/seed_v2_demo.py` seeds a demo scenario (two AF groups, schools A–D, school leaders, AF staff and PUF participants with made-up az-idents) and prints how many runs each persona sees.
 
 ### SQLAlchemy event automation (`app/models/events.py`)
 
