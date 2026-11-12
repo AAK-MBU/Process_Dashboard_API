@@ -26,8 +26,8 @@ EXPECTED = {
     "Skoleleder 4": _school("D"),
     "AF-medarbejder 1": _school("A") + _school("B"),
     "AF-medarbejder 2": _school("C") + _school("D"),
-    "PUF 1": ["SBSYS-26-B103", "SBSYS-26-C101", "SBSYS-26-D201"],
-    "PUF 2": ["SBSYS-26-A203", "SBSYS-26-B203", "SBSYS-26-C201", "SBSYS-26-D201"],
+    "PUF-medarbejder 1": ["SBSYS-26-B103", "SBSYS-26-C101", "SBSYS-26-D201"],
+    "PUF-medarbejder 2": ["SBSYS-26-A203", "SBSYS-26-B203", "SBSYS-26-C201", "SBSYS-26-D201"],
 }
 
 
@@ -71,7 +71,7 @@ def test_overview_for_puf_shows_only_assigned_runs(client, session, keys):
     assert response.status_code == 200
     body = response.json()
     assert body["total"] == 3
-    assert sorted(item["sbsys_case_id"] for item in body["items"]) == EXPECTED["PUF 1"]
+    assert sorted(item["sbsys_case_id"] for item in body["items"]) == EXPECTED["PUF-medarbejder 1"]
     assert all(item["access"]["sources"] == ["participant"] for item in body["items"])
 
 

@@ -7,11 +7,11 @@ Scenariet følger tegningen "Adgangsmodel":
   hver, i alt 24 kørsler. Alle kørsler er knyttet til deres egen SBSYS-sag.
 - Skoleleder 1–4 har SBSYS-adgang til sagerne på egen skole (Skole A–D).
 - AF-medarbejder 1 og 2 har SBSYS-adgang til alle sager i egen AF-gruppe.
-- PUF 1 og PUF 2 har ingen SBSYS-adgang. De ser kun de kørsler, de er tildelt som
-  deltagere, på tværs af AF-grupperne. Én Sprog-plus-kørsel på Skole D har begge PUF'er.
+- PUF-medarbejder 1 og 2 har ingen SBSYS-adgang. De ser kun de kørsler, de er tildelt som
+  deltagere, på tværs af AF-grupperne. Én Sprog-plus-kørsel på Skole D har begge PUF-medarbejdere.
 - Hver kørsel har medarbejdere tildelt de steps, de skal udføre (deltagere med
   ``access=act``): skolelederen og AF-medarbejderen på godkendelses- og tilbudssteps,
-  PUF'erne på deres tildelte steps.
+  PUF-medarbejderne på deres tildelte steps.
 
 Alle navne, CPR-numre, sagsnumre og az-idents er opdigtede. Kør fra repoets rod mod
 databasen i ``.env``/``DATABASE_URL``:
@@ -80,8 +80,8 @@ PERSONAS = {
     "Skoleleder 4": "AZ90004",
     "AF-medarbejder 1": "AZ90011",
     "AF-medarbejder 2": "AZ90012",
-    "PUF 1": "AZ90021",
-    "PUF 2": "AZ90022",
+    "PUF-medarbejder 1": "AZ90021",
+    "PUF-medarbejder 2": "AZ90022",
 }
 
 SCHOOL_LEADER = {
@@ -101,12 +101,15 @@ EXECUTORS: dict[str, dict[str, str]] = {
 # PUF-tildelinger fra tegningen: (skole, proces, nr. 1–3) → [(PUF, step)].
 # En PUF, der tildeles et step, AF-medarbejderen ellers udfører, overtager det.
 PUF_ASSIGNMENTS: dict[tuple[str, str, int], list[tuple[str, str]]] = {
-    ("Skole B", GODKENDELSE, 3): [("PUF 1", "Godkendt af forvaltningen")],
-    ("Skole C", GODKENDELSE, 1): [("PUF 1", "Godkendt af forvaltningen")],
-    ("Skole A", SPROG, 3): [("PUF 2", "Sprogvurdering")],
-    ("Skole B", SPROG, 3): [("PUF 2", "Sprogvurdering")],
-    ("Skole C", SPROG, 1): [("PUF 2", "Sprogvurdering")],
-    ("Skole D", SPROG, 1): [("PUF 1", "Sprogvurdering"), ("PUF 2", "Forældre informeret")],
+    ("Skole B", GODKENDELSE, 3): [("PUF-medarbejder 1", "Godkendt af forvaltningen")],
+    ("Skole C", GODKENDELSE, 1): [("PUF-medarbejder 1", "Godkendt af forvaltningen")],
+    ("Skole A", SPROG, 3): [("PUF-medarbejder 2", "Sprogvurdering")],
+    ("Skole B", SPROG, 3): [("PUF-medarbejder 2", "Sprogvurdering")],
+    ("Skole C", SPROG, 1): [("PUF-medarbejder 2", "Sprogvurdering")],
+    ("Skole D", SPROG, 1): [
+        ("PUF-medarbejder 1", "Sprogvurdering"),
+        ("PUF-medarbejder 2", "Forældre informeret"),
+    ],
 }
 
 # Stepstatus pr. kørsel (nr. 1–3), så overblikket viser kørsler i forskellige faser.

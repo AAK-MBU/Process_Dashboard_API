@@ -159,10 +159,10 @@ uv run python scripts/seed_v2_demo.py --reset   # delete it and create it again
 | Skoleleder 1–4 | `AZ90001`–`AZ90004` | SBSYS: cases on own school (A–D) | 6 each |
 | AF-medarbejder 1 | `AZ90011` | SBSYS: all cases in AF-gruppe 1 (A, B) | 12 |
 | AF-medarbejder 2 | `AZ90012` | SBSYS: all cases in AF-gruppe 2 (C, D) | 12 |
-| PUF 1 | `AZ90021` | Participant only: B103, C101, D201 | 3 |
-| PUF 2 | `AZ90022` | Participant only: A203, B203, C201, D201 | 4 |
+| PUF-medarbejder 1 | `AZ90021` | Participant only: B103, C101, D201 | 3 |
+| PUF-medarbejder 2 | `AZ90022` | Participant only: A203, B203, C201, D201 | 4 |
 
-`SBSYS-26-D201` has both PUFs on it. `--reset` only deletes processes marked `meta.demo = "v2-adgang"` and the demo users' rows in the mock access table.
+`SBSYS-26-D201` has both PUF employees on it. `--reset` only deletes processes marked `meta.demo = "v2-adgang"` and the demo users' rows in the mock access table.
 
 To see the access control in a browser, start the local demo page. It runs the API against a fresh temporary SQLite database with the demo data (never the configured database) and serves a page on the same port, where you pick a test user, see what `GET /api/v2/runs/overview` returns for that `X-AZ-Ident`, and compare it with the expected runs for all test users:
 
