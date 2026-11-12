@@ -109,7 +109,8 @@ td.case { white-space: nowrap; }
 .matrix tfoot td { font-weight: 650; border-bottom: 0; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 10px 16px 14px; color: var(--muted); font-size: 12.5px; }
 .legend span { display: inline-flex; gap: 6px; align-items: center; }
-.matrix-wrap { overflow-x: auto; }
+.matrix-wrap { overflow: visible; }
+.matrix td:first-child { overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
