@@ -147,11 +147,22 @@ curl -H "X-API-Key: $KEY" -H "X-AZ-Ident: AZ90011" \
 
 v2 decides what a user can **see**; it does not yet restrict what a user can **do**.
 
-Seed a demo scenario (two AF groups, schools A–D, school leaders, AF staff and PUF participants with made-up az-idents) into the configured database:
+Seed a demo scenario into the configured database. It follows the access model drawing: two AF groups with schools A–D, the processes **Godkendelsesflow** and **Sprog-plus**, three runs of each per school (24 runs), every run on its own SBSYS case and with employees assigned to the steps they carry out (participants with `access=act`). All names, CPR numbers, case numbers and az-idents are made up.
 
 ```bash
-uv run python scripts/seed_v2_demo.py
+uv run python scripts/seed_v2_demo.py           # create the demo data
+uv run python scripts/seed_v2_demo.py --reset   # delete it and create it again
 ```
+
+| Test user | `X-AZ-Ident` | Access via | Visible runs |
+|---|---|---|---|
+| Skoleleder 1–4 | `AZ90001`–`AZ90004` | SBSYS: cases on own school (A–D) | 6 each |
+| AF-medarbejder 1 | `AZ90011` | SBSYS: all cases in AF-gruppe 1 (A, B) | 12 |
+| AF-medarbejder 2 | `AZ90012` | SBSYS: all cases in AF-gruppe 2 (C, D) | 12 |
+| PUF 1 | `AZ90021` | Participant only: B103, C101, D201 | 3 |
+| PUF 2 | `AZ90022` | Participant only: A203, B203, C201, D201 | 4 |
+
+`SBSYS-26-D201` has both PUFs on it. `--reset` only deletes processes marked `meta.demo = "v2-adgang"` and the demo users' rows in the mock access table.
 
 Run the v2 tests (against a temporary SQLite database, no SQL Server needed):
 

@@ -64,7 +64,7 @@ Layered FastAPI app. Request flow: **endpoint → service → model**, with cros
 - **Endpoints**: `GET /runs/overview` (v1 `RunFilters` + access filter; rows add `sbsys_case_id` and `access` = sources + participant steps), `GET /runs/{id}`, `GET /me/access`. Admin key only: `POST /runs/` (optional `sbsys_case_id`), `GET|PUT|DELETE /runs/{id}/case` (read/set/clear the column), `GET|POST /runs/{id}/participants`, `DELETE /runs/{id}/participants/{participant_id}`, `GET|POST|DELETE /mock/sbsys-access`.
 - v2 decides visibility only. What a user may do (roles, `act` on a step) is not enforced yet.
 - The audit middleware logs `X-AZ-Ident` as the user when `x-user` is absent.
-- `scripts/seed_v2_demo.py` seeds a demo scenario (two AF groups, schools A–D, school leaders, AF staff and PUF participants with made-up az-idents) and prints how many runs each persona sees.
+- `scripts/seed_v2_demo.py` seeds the demo for the access model (AF groups, schools A–D, processes Godkendelsesflow and Sprog-plus, 24 runs each with a case and step executors as `act` participants; test users AZ90001–AZ90022) and prints what each test user sees. `--reset` deletes processes with `meta.demo = "v2-adgang"` first. `tests/test_v2_seed_demo.py` locks the expected visibility per test user.
 
 ### SQLAlchemy event automation (`app/models/events.py`)
 
