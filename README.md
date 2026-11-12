@@ -164,6 +164,12 @@ uv run python scripts/seed_v2_demo.py --reset   # delete it and create it again
 
 `SBSYS-26-D201` has both PUFs on it. `--reset` only deletes processes marked `meta.demo = "v2-adgang"` and the demo users' rows in the mock access table.
 
+To see the access control in a browser, start the local demo page. It runs the API against a fresh temporary SQLite database with the demo data (never the configured database) and serves a page on the same port, where you pick a test user, see what `GET /api/v2/runs/overview` returns for that `X-AZ-Ident`, and compare it with the expected runs for all test users:
+
+```bash
+uv run python scripts/demo_v2/server.py   # http://127.0.0.1:5175
+```
+
 Run the v2 tests (against a temporary SQLite database, no SQL Server needed):
 
 ```bash

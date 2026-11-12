@@ -73,3 +73,8 @@ def test_overview_for_puf_shows_only_assigned_runs(client, session, keys):
     assert body["total"] == 3
     assert sorted(item["sbsys_case_id"] for item in body["items"]) == EXPECTED["PUF 1"]
     assert all(item["access"]["sources"] == ["participant"] for item in body["items"])
+
+
+def test_expected_visibility_matches_facit():
+    """Facit, som demo-siden viser, er det samme som testens forventning."""
+    assert seed_v2_demo.expected_visibility() == {k: sorted(v) for k, v in EXPECTED.items()}

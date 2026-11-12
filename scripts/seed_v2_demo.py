@@ -135,6 +135,20 @@ PUPILS = [
 
 
 @dataclass
+class PlannedRun:
+    """En kørsel i scenariet, før den oprettes."""
+
+    case_id: str
+    school: str
+    af_group: str
+    process: str
+    pupil: str
+    birth: str
+    progress: list[StepRunStatus]
+    assignments: list[tuple[str, str]]  # (step, testbruger), der udfører steppet
+
+
+@dataclass
 class DemoRun:
     """En oprettet demo-kørsel."""
 
@@ -143,6 +157,47 @@ class DemoRun:
     school: str
     process: str
     pupil: str
+
+
+def plan() -> list[PlannedRun]:
+    """Scenariets 24 kørsler med sag, elev, stepstatus og hvem der udfører hvilke steps."""
+    planned = []
+    pupils = iter(PUPILS)
+    for group, schools in AF_GROUPS.items():
+        for school in schools:
+            people = {"skoleleder": SCHOOL_LEADER[school], "af": AF_STAFF[group]}
+            for process_no, process_name in enumerate(PROCESSES, 1):
+                for n in range(1, 4):
+                    name, birth = next(pupils)
+                    pufs = PUF_ASSIGNMENTS.get((school, process_name, n), [])
+                    planned.append(
+                        PlannedRun(
+                            case_id=f"SBSYS-26-{school[-1]}{process_no}{n:02d}",
+                            school=school,
+                            af_group=group,
+                            process=process_name,
+                            pupil=name,
+                            birth=birth,
+                            progress=PROGRESS[process_name][n - 1],
+                            assignments=_step_assignments(process_name, people, pufs),
+                        )
+                    )
+    return planned
+
+
+def expected_visibility() -> dict[str, list[str]]:
+    """Facit: de sager, hver testbruger skal kunne se, udledt af rollerne i scenariet.
+
+    Skoleledere ser egen skole, AF-medarbejdere egen AF-gruppe (begge via SBSYS), og
+    alle ser de kørsler, hvor de er tildelt et step. Bruger ikke API'ets adgangstjek.
+    """
+    result: dict[str, list[str]] = {persona: [] for persona in PERSONAS}
+    for run in plan():
+        seen = {SCHOOL_LEADER[run.school], AF_STAFF[run.af_group]}
+        seen |= {persona for _, persona in run.assignments}
+        for persona in seen:
+            result[persona].append(run.case_id)
+    return {persona: sorted(cases) for persona, cases in result.items()}
 
 
 def find_demo_processes(db: Session) -> list[Process]:
@@ -229,47 +284,39 @@ def seed(db: Session) -> list[DemoRun]:
     runs = ProcessRunService(db)
     access = RunAccessService(db)
     created: list[DemoRun] = []
-    pupils = iter(PUPILS)
 
-    for group, schools in AF_GROUPS.items():
-        for school in schools:
-            letter = school[-1]
-            people = {"skoleleder": SCHOOL_LEADER[school], "af": AF_STAFF[group]}
-            for process_no, (process_name, steps) in enumerate(steps_by_process.items(), 1):
-                process_id = next(iter(steps.values())).process_id
-                for n in range(1, 4):
-                    name, birth = next(pupils)
-                    case_id = f"SBSYS-26-{letter}{process_no}{n:02d}"
-                    run = runs.create_run_with_steps(
-                        ProcessRunCreate(
-                            entity_id=f"{birth}-0000",
-                            entity_name=name,
-                            process_id=process_id,
-                            meta={
-                                "cpr": f"{birth}-0000",
-                                "name": name,
-                                "skole": school,
-                                "af_gruppe": group,
-                            },
-                        )
-                    )
-                    access.set_case(run.id, case_id)
-                    access.add_mock_access(PERSONAS[people["skoleleder"]], case_id)
-                    access.add_mock_access(PERSONAS[people["af"]], case_id)
-                    _set_progress(db, run, PROGRESS[process_name][n - 1])
+    for item in plan():
+        steps = steps_by_process[item.process]
+        run = runs.create_run_with_steps(
+            ProcessRunCreate(
+                entity_id=f"{item.birth}-0000",
+                entity_name=item.pupil,
+                process_id=next(iter(steps.values())).process_id,
+                meta={
+                    "cpr": f"{item.birth}-0000",
+                    "name": item.pupil,
+                    "skole": item.school,
+                    "af_gruppe": item.af_group,
+                },
+            )
+        )
+        # SBSYS-adgang: skolelederen på egen skole og AF-medarbejderen i egen AF-gruppe.
+        access.set_case(run.id, item.case_id)
+        access.add_mock_access(PERSONAS[SCHOOL_LEADER[item.school]], item.case_id)
+        access.add_mock_access(PERSONAS[AF_STAFF[item.af_group]], item.case_id)
+        _set_progress(db, run, item.progress)
 
-                    pufs = PUF_ASSIGNMENTS.get((school, process_name, n), [])
-                    for step, persona in _step_assignments(process_name, people, pufs):
-                        access.add_participant(
-                            run.id,
-                            ParticipantCreate(
-                                az_ident=PERSONAS[persona],
-                                step_id=steps[step].id,
-                                access=ParticipantAccess.ACT,
-                                created_by="seed_v2_demo",
-                            ),
-                        )
-                    created.append(DemoRun(run.id, case_id, school, process_name, name))
+        for step, persona in item.assignments:
+            access.add_participant(
+                run.id,
+                ParticipantCreate(
+                    az_ident=PERSONAS[persona],
+                    step_id=steps[step].id,
+                    access=ParticipantAccess.ACT,
+                    created_by="seed_v2_demo",
+                ),
+            )
+        created.append(DemoRun(run.id, item.case_id, item.school, item.process, item.pupil))
     return created
 
 
