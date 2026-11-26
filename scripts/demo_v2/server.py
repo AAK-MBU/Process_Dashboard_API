@@ -3,7 +3,7 @@
 Starter API'et mod en ny, midlertidig SQLite-database, seeder demo-scenariet fra
 ``scripts/seed_v2_demo.py``, opretter en user-nøgle og serverer en side, hvor man vælger
 en testbruger og ser de kørsler, ``GET /api/v2/runs/overview`` returnerer for brugerens
-``X-AZ-Ident``. Ved siden af vises facit fra ``expected_visibility()``.
+``X-AZ-Ident`` (demoen slår ``V2_ALLOW_PLAIN_AZ_IDENT`` til og bruger en bff-nøgle). Ved siden af vises facit fra ``expected_visibility()``.
 
 Siden og API'et kører på samme port, så siden kalder det rigtige API uden CORS. Rør aldrig
 en rigtig database: ``DATABASE_URL`` sættes altid til en midlertidig fil.
@@ -26,6 +26,8 @@ ROOT = HERE.parent.parent
 # Skal sættes før app importeres, fordi databasemotoren oprettes ved import.
 _DB_FILE = Path(tempfile.mkdtemp(prefix="pda-demo-v2-")) / "demo.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{_DB_FILE}"
+# Siden sender X-AZ-Ident i stedet for en signeret assertion.
+os.environ["V2_ALLOW_PLAIN_AZ_IDENT"] = "1"
 sys.path.insert(0, str(ROOT))
 
 import uvicorn  # noqa: E402
@@ -50,21 +52,21 @@ def prepare() -> dict:
     register_events()
     with Session(engine) as db:
         seed_v2_demo.seed(db)
-        key = AuthService(db).create_api_key(ApiKeyCreate(name="demo-v2", role="user")).key
+        key = AuthService(db).create_api_key(ApiKeyCreate(name="demo-v2", role="bff")).key
         steps = db.exec(select(ProcessStep)).all()
         step_names = {step.id: step.name for step in steps}
 
     roles = {}
     for persona in seed_v2_demo.PERSONAS:
         if persona.startswith("Skoleleder"):
-            school = next(s for s, p in seed_v2_demo.SCHOOL_LEADER.items() if p == persona)
-            roles[persona] = f"SBSYS-adgang til sager på {school}"
+            unit = next(u for u, p in seed_v2_demo.UNIT_LEADER.items() if p == persona)
+            roles[persona] = f"Sagsadgang til sager på {unit}"
         elif persona.startswith("AF-medarbejder"):
             group = next(g for g, p in seed_v2_demo.AF_STAFF.items() if p == persona)
-            schools = " og ".join(seed_v2_demo.AF_GROUPS[group])
-            roles[persona] = f"SBSYS-adgang til {group} ({schools})"
+            units = ", ".join(seed_v2_demo.AF_GROUPS[group])
+            roles[persona] = f"Sagsadgang til {group} ({units})"
         else:
-            roles[persona] = "Ingen SBSYS-adgang, kun tildelte steps"
+            roles[persona] = "Ingen sagsadgang, kun tildelte steps"
 
     return {
         "apiKey": key,
@@ -75,8 +77,8 @@ def prepare() -> dict:
         "expected": seed_v2_demo.expected_visibility(),
         "runs": [
             {
-                "case": run.case_id,
-                "school": run.school,
+                "case": run.case_number,
+                "unit": run.unit,
                 "afGroup": run.af_group,
                 "process": run.process,
                 "pupil": run.pupil,

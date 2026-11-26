@@ -1,0 +1,72 @@
+# API v2 til udvikling på VM'en: API'et på SQLite og en mock af Spiff Arena.
+# Begge containere er på det eksterne netværk pov-mock uden publicerede porte.
+#
+#   docker compose -f docker-compose.v2dev.yml up -d --build
+#
+# Seedet opretter en API-nøgle med rollen bff og skriver den til
+# /home/ahss/projects/pov2-dev-secrets/bff-api-key.txt (mode 600), når databasen er ny,
+# eller når filen mangler eller er tom.
+name: pov2-dev
+
+services:
+  pov2-api:
+    build:
+      context: .
+      dockerfile: docker/v2dev.Dockerfile
+    image: pov2-api:dev
+    container_name: pov2-api
+    # Værtens bruger, så nøglefilen kan skrives med ejer og mode 600.
+    user: "${POV2_UID:-1002}:${POV2_GID:-1002}"
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      DATABASE_URL: sqlite:////data/pov2.db
+      DB_CREATE_ALL: "false"
+      BFF_ASSERTION_PUBLIC_KEY_FILE: /run/secrets/bff-assertion-public.pem
+      ACTION_REF_SECRET: pov2-dev-action-ref-secret-not-for-production
+      SPIFF_URL: http://pov2-mock-spiff:8080
+      SBSYS_CASE_REF_KIND: sag_id
+      BFF_KEY_OUT: /run/bff-key/bff-api-key.txt
+    volumes:
+      - pov2-api-data:/data
+      - /home/ahss/projects/pov2-dev-secrets/bff-assertion-public.pem:/run/secrets/bff-assertion-public.pem:ro
+      - /home/ahss/projects/pov2-dev-secrets/bff-api-key.txt:/run/bff-key/bff-api-key.txt
+    depends_on:
+      pov2-mock-spiff:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    networks:
+      - pov-mock
+
+  pov2-mock-spiff:
+    build:
+      context: scripts/mock_spiff
+    image: pov2-mock-spiff:dev
+    container_name: pov2-mock-spiff
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      MOCK_SPIFF_STATE_FILE: /data/state.json
+    volumes:
+      - pov2-mock-spiff-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 10s
+      timeout: 5s
+      start_period: 5s
+      retries: 5
+    networks:
+      - pov-mock
+
+volumes:
+  pov2-api-data:
+  pov2-mock-spiff-data:
+
+networks:
+  pov-mock:
+    external: true

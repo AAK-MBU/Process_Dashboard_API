@@ -685,9 +685,13 @@ class ProcessRunService:
         from app.models.v2 import STEP_STATUS_SORT_ORDER
 
         if field == "status":
+            # Searched CASE with comparisons, so each status is bound through the
+            # column's Enum type (the stored value), not as a raw string.
             value = case(
-                {status: rank for rank, status in enumerate(STEP_STATUS_SORT_ORDER)},
-                value=ProcessStepRun.status,
+                *[
+                    (ProcessStepRun.status == status, rank)
+                    for rank, status in enumerate(STEP_STATUS_SORT_ORDER)
+                ],
                 else_=len(STEP_STATUS_SORT_ORDER),
             )
         else:

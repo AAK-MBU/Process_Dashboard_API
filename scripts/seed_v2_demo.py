@@ -518,12 +518,13 @@ def visible_cases(db: Session) -> dict[str, list[str]]:
 
 
 def ensure_bff_key(db: Session, key_out: str | None, force: bool) -> str | None:
-    """Opret en nøgle med rollen ``bff``, når seedet oprettede data, eller filen mangler.
+    """Opret en nøgle med rollen ``bff``, når seedet oprettede data, eller filen mangler/er tom.
 
     Returns:
         Den nye nøgle, eller None hvis ingen blev oprettet
     """
-    if not force and (not key_out or os.path.exists(key_out)):
+    has_key = bool(key_out) and os.path.exists(key_out) and os.path.getsize(key_out) > 0
+    if not force and (not key_out or has_key):
         return None
     created = AuthService(db).create_api_key(
         ApiKeyCreate(name=BFF_KEY_NAME, role="bff", description="Demo-nøgle til BFF'en")

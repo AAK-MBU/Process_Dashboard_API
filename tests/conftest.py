@@ -23,6 +23,7 @@ os.environ.setdefault("ACTION_REF_SECRET", "test-action-ref-secret")
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import mock_spiff.app as mock_spiff_app  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -30,7 +31,6 @@ from jose import jwt  # noqa: E402
 from sqlalchemy import event  # noqa: E402
 from sqlmodel import Session, SQLModel  # noqa: E402
 
-import mock_spiff.app as mock_spiff_app  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.db.database import engine  # noqa: E402
 from app.integrations.spiff import SpiffClient, get_spiff_client  # noqa: E402
@@ -86,6 +86,15 @@ def assertion(
         "jti": uuid.uuid4().hex,
     }
     return jwt.encode(claims, key, algorithm=algorithm)
+
+
+@event.listens_for(engine, "connect")
+def _fast_sqlite(dbapi_connection, connection_record):
+    """Testdatabasen behøver ikke overleve et nedbrud; det gør seedet i test hurtigt."""
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA synchronous=OFF")
+    cursor.execute("PRAGMA journal_mode=MEMORY")
+    cursor.close()
 
 
 # --- SQL Server-tjek af alle sætninger -----------------------------------------------

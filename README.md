@@ -85,14 +85,14 @@ graph TD
    docker-compose up -d
    ```
 
-3. **Run Database Migrations** (if upgrading from older version)
+3. **Run Database Migrations** (before starting the new version)
    ```bash
-   # Connect to your SQL Server and run migration scripts
-   sqlcmd -S your-server -d process_monitor -i scripts/migrations/001_add_soft_delete_and_retention.sql
-   
-   # Or use Azure Data Studio / SQL Server Management Studio
-   # See scripts/migrations/README.md for details
+   # Existing 2.18.0 database, once:
+   docker compose run --rm api uv run alembic stamp 0001_baseline
+   # Every deploy:
+   docker compose run --rm api uv run alembic upgrade head
    ```
+   See *Database migrations (Alembic)* under API v2 below.
 
 4. **Initialize Security**
    ```bash
@@ -119,63 +119,115 @@ CORS_ORIGINS='["http://localhost:3000","http://localhost:8080"]'
 
 ---
 
-## **API v2 (experimental): access-scoped runs**
+## **API v2 (experimental): cases, access and workflows**
 
-`/api/v2` runs next to `/api/v1` and returns only the runs a given user may see. Every call needs `X-API-Key`; user-facing calls also need `X-AZ-Ident` (the user's az-ident, case-insensitive). A missing or invalid `X-AZ-Ident` returns 400.
+`/api/v2` runs next to `/api/v1` on the same code and database. It is the API behind the BFF of Procesoverblik 2.0. The contract with the BFF (headers, endpoints and shapes) is `docs/contract-api-v2.md` in the `procesoverblik-2.0-app` repository.
 
-Each run has an optional SBSYS case id in `process_run.sbsys_case_id`. A run is visible when **either** the user has access to that case (looked up in `mock_sbsys_case_access`, a stand-in for SBSYS' access table) **or** the user is an active participant on the run (`process_run_participant`, optionally limited to one step and a validity period). A run without a case id is only visible through the participant table. The check is part of the database query, so pagination and `total` only count visible runs. A run the user cannot see returns 404.
+### Database migrations (Alembic)
 
-`sbsys_case_id` is also returned by the v1 run endpoints, can be filtered on with `sbsys_case_id=` (exact match) and sorted on with `order_by=sbsys_case_id`, in v1 and v2.
+Schema changes ship as Alembic migrations in `migrations/`. **Deploy step for every installation (also the one 1.0 and the robots use): run `alembic upgrade head` before starting the new code.** The ORM selects the new `process_run` columns, so without the migration every run query fails, in v1 as well as v2.
 
-> **Migration required before deploy.** `create_all` does not add columns to an existing table. Run `scripts/migrations/002_add_sbsys_case_id_to_process_run.sql` (idempotent) against the database before deploying; without the column every query on `process_run` fails, including all of `/api/v1`. See `scripts/migrations/README.md`.
+```bash
+uv run alembic upgrade head        # apply migrations (uses DATABASE_URL / DATABASE_* settings)
+uv run alembic current             # show the database's revision
+```
 
-| Method | Path | Key | Purpose |
+| Revision | Content |
+|---|---|
+| `0001_baseline` | The schema of 2.18.0 (`origin/main`) |
+| `0002_v2_cases` | Nullable `process_run.case_system`, `case_id` (composite index), `spiff_instance_id`; nullable `process_step.meta`; `process_step_run.status` widened to `VARCHAR(25)` (for `ACTION_REQUIRED`); index `(run_id, step_id)`; tables `case`, `case_access`, `process_run_participant`, `workflow_type`, `mock_case_system_case` |
+
+**Existing databases** (created by `create_all` from 2.18.0) are marked as being at the baseline once, then upgraded:
+
+```bash
+uv run alembic stamp 0001_baseline
+uv run alembic upgrade head
+```
+
+On SQL Server, `0002` temporarily drops and recreates `ix_process_step_run_step_id_status` (from `scripts/create_run_indexes.sql`) if it exists, because SQL Server cannot widen a column an index uses. To review the SQL first: `DATABASE_URL=sqlite:///x.db uv run alembic -x url="mssql+pyodbc://…" upgrade head --sql`.
+
+At startup the app still calls `create_all` for fresh development databases. Set `DB_CREATE_ALL=false` where Alembic manages the schema.
+
+All `/api/v1` responses keep their 2.18.0 shape. The new run columns are not in v1 responses; v1 run lists only gain the filters `case_system=` and `case_id=` and the sort keys `case_system`, `case_id`, `step:<step_id>.status|started_at|finished_at`.
+
+### Identity
+
+Every user call needs:
+
+| Header | Content |
+|---|---|
+| `X-API-Key` | A key with the role **`bff`** (any other role → 403) |
+| `X-User-Assertion` | ES256 JWT signed by the BFF: `iss=pov-bff`, `aud=pov-api-v2`, `sub` = az-ident (lower case), `iat`, `exp` (≤ 60 s after `iat`), `jti`. Missing, invalid or expired → 401 |
+
+The API verifies the JWT with the BFF's public key from `BFF_ASSERTION_PUBLIC_KEY` (PEM) or the file in `BFF_ASSERTION_PUBLIC_KEY_FILE`. `V2_ALLOW_PLAIN_AZ_IDENT=1` accepts `X-AZ-Ident` instead (tests and the local demo only). The audit log records `sub` as the user and `x-action` as the action. Create a `bff` key like any other key (`POST /api/v1/api-keys/` with `"role": "bff"`).
+
+### Access
+
+A run belongs to a case through `(case_system, case_id)`. It is visible when the user has a row in `case_access` for that case **or** is an active participant on the run (`process_run_participant`, optional step and validity period). The check is two `EXISTS` subqueries in the paginated query, so pages, totals, counts and facets only count visible runs. Anything invisible is 404.
+
+### Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v2/runs/` | Visible runs with steps (`icon`, `action_element` per step) |
+| GET | `/api/v2/runs/overview` | Visible runs as rows (`step_counts`, `current_step`, `access.sources`) |
+| GET | `/api/v2/runs/{run_id}` | One visible run with steps |
+| POST | `/api/v2/runs/counts` | `{"filters": {...}, "buckets": {"name": {...}}}` → `{"name": count}` |
+| GET | `/api/v2/runs/facets?field=process_id\|meta.<field>` | `[{value, label, count}]` |
+| POST | `/api/v2/step-runs/{step_run_id}/rerun` | Rerun a failed step (as v1) |
+| GET | `/api/v2/me/access` | The caller's cases, participant runs and visible run count |
+| GET | `/api/v2/cases` | Cases the caller can see, also cases without runs (`q`, `enhed`, `run_status`, paging) |
+| PUT | `/api/v2/cases/{case_system}/{case_ref}` | Case page: resolve the reference, fetch access for unknown cases, create the case; returns case, visible runs and workflow types |
+| POST | `/api/v2/cases/{case_system}/{case_id}/runs` | Start a workflow (`{"workflow": key}`): run, step runs, Spiff process instance |
+| POST | `/api/v2/actions/execute` | Execute an action by its signed `ref` (`open_task` → view, `submit_task` → close or view with `extraErrors`, `rerun` → close) |
+
+Shared run filters: `process_id` (id or comma list), `run_status`, `step_status` (`pending`, `running`, `action_required`, `completed`, `failed`, `skipped`, `cancelled`), `q`, `failed_at`, `meta_filter`, `case_system`, `case_id`, `created/started/finished_after/before`, `order_by` (run column, `meta.<field>`, `process_name`, `duration`, `step:<step_id>.status|started_at|finished_at`), `sort_direction`, `page`, `size`.
+
+Admin key only: `GET|PUT|DELETE /api/v2/runs/{id}/case`, `GET|POST /api/v2/runs/{id}/participants`, `DELETE /api/v2/runs/{id}/participants/{pid}`, `GET|POST|DELETE /api/v2/admin/case-access`, `PUT /api/v2/admin/mock-cases` (case-system test data), `GET|PUT /api/v2/admin/workflow-types`.
+
+### Case systems, workflows and Spiff
+
+- **Case systems** (`app/integrations/case_system.py`): each has a `CaseResolver` (SBSYS: `SBSYS_CASE_REF_KIND=sag_id|sagsnummer`) and a `CaseSystemClient` (case number, unit, access list). Only a test-data client exists (`SBSYS_CLIENT=testdata`), backed by `mock_case_system_case`.
+- **Workflow types** (`workflow_type`): `key`, `label`, `case_system`, `process_id`, `spiff_model`. Starting one copies `enhed` and `case_number` from the case into the run's `meta`.
+- **Spiff** (`app/integrations/spiff.py`): `SPIFF_URL`, and either `SPIFF_TOKEN` or `SPIFF_CLIENT_ID` + `SPIFF_CLIENT_SECRET` + `SPIFF_TOKEN_URL`. The REST paths are in `SpiffPaths` and **must be verified against a real Spiff Arena**. A step is linked to a Spiff task by `process_step.meta.spiff_task_spec` (the BPMN task id); `process_step.meta.icon` holds the step's SVG icon.
+- **Actions** are signed with `ACTION_REF_SECRET` (HS256, valid `ACTION_REF_TTL_SECONDS`, bound to the user). A waiting step with a ready Spiff human task offers "Åbn opgave"; a failed rerunnable step offers "Genstart step".
+- **Interim status sync:** when a task is submitted, the API marks the step completed and the next step with a `spiff_task_spec` as `action_required`; starting a workflow marks the first such step. How status should flow from Spiff to the API is not decided yet.
+- A mock Spiff for development lives in `scripts/mock_spiff/` (FastAPI, own Dockerfile) with the two demo models and Danish forms.
+
+### Demo data and local stack
+
+`scripts/seed_v2_demo.py` seeds units Skole A–D and Dagtilbud Øst (AF-gruppe 1: A, B; AF-gruppe 2: C, D, Dagtilbud Øst), the processes Godkendelsesflow and Sprog-plus with their workflow types, 26 runs each on its own SBSYS case (`SBSYS-26-A101` …), case access, participants, case-system test data (including `SBSYS-26-x901` cases the API does not know yet) and a `bff` API key. All names, CPR numbers and case numbers are made up.
+
+```bash
+uv run python scripts/seed_v2_demo.py                         # prints the bff key once
+uv run python scripts/seed_v2_demo.py --bff-key-out key.txt   # writes it (mode 600)
+uv run python scripts/seed_v2_demo.py --reset --spiff-url http://localhost:8080
+```
+
+| Test user | az-ident | Access via | Visible runs |
 |---|---|---|---|
-| GET | `/api/v2/runs/overview` | any | Visible runs as table rows; same filters, sorting and pagination as `/api/v1/runs/overview`. Each row adds `sbsys_case_id` and `access` (`sources`: `sbsys`/`participant`, plus the participant steps) |
-| GET | `/api/v2/runs/{run_id}` | any | One visible run with steps, `sbsys_case_id` and `access` |
-| GET | `/api/v2/me/access` | any | The caller's SBSYS cases, participant runs and visible run count |
-| POST | `/api/v2/runs/` | admin | Create a run with steps, optionally with `sbsys_case_id` |
-| GET / PUT / DELETE | `/api/v2/runs/{run_id}/case` | admin | Read, set or clear the run's `sbsys_case_id` |
-| GET / POST | `/api/v2/runs/{run_id}/participants` | admin | List or add participants (`az_ident`, `step_id`, `access`: `view`/`act`, `valid_from`, `valid_to`) |
-| DELETE | `/api/v2/runs/{run_id}/participants/{participant_id}` | admin | Remove a participant |
-| GET / POST / DELETE | `/api/v2/mock/sbsys-access` | admin | Maintain the mock SBSYS access table |
+| Skoleleder 1–4 | `az90001`–`az90004` | Case access: own school | 6 each |
+| AF-medarbejder 1 | `az90011` | Case access: AF-gruppe 1 | 12 |
+| AF-medarbejder 2 | `az90012` | Case access: AF-gruppe 2 | 14 |
+| PUF-medarbejder 1 | `az90021` | Participant only | 3 |
+| PUF-medarbejder 2 | `az90022` | Participant only | 5 |
+
+`docker-compose.v2dev.yml` runs `pov2-api` (SQLite in a named volume; `alembic upgrade head`, seed if empty, uvicorn on 8000) and `pov2-mock-spiff` on the external network `pov-mock`, without published ports. The seed writes the `bff` key to `/home/ahss/projects/pov2-dev-secrets/bff-api-key.txt`:
 
 ```bash
-curl -H "X-API-Key: $KEY" -H "X-AZ-Ident: AZ90011" \
-     "http://localhost:8000/api/v2/runs/overview?run_status=failed"
+docker compose -f docker-compose.v2dev.yml up -d --build
 ```
 
-v2 decides what a user can **see**; it does not yet restrict what a user can **do**.
+`scripts/demo_v2/server.py` serves a page on port 5175 that compares each test user's `/api/v2/runs/overview` with the expected visibility (temporary SQLite database, `X-AZ-Ident`).
 
-Seed a demo scenario into the configured database. It follows the access model drawing: two AF groups with schools A–D, the processes **Godkendelsesflow** and **Sprog-plus**, three runs of each per school (24 runs), every run on its own SBSYS case and with employees assigned to the steps they carry out (participants with `access=act`). All names, CPR numbers, case numbers and az-idents are made up.
-
-```bash
-uv run python scripts/seed_v2_demo.py           # create the demo data
-uv run python scripts/seed_v2_demo.py --reset   # delete it and create it again
-```
-
-| Test user | `X-AZ-Ident` | Access via | Visible runs |
-|---|---|---|---|
-| Skoleleder 1–4 | `AZ90001`–`AZ90004` | SBSYS: cases on own school (A–D) | 6 each |
-| AF-medarbejder 1 | `AZ90011` | SBSYS: all cases in AF-gruppe 1 (A, B) | 12 |
-| AF-medarbejder 2 | `AZ90012` | SBSYS: all cases in AF-gruppe 2 (C, D) | 12 |
-| PUF-medarbejder 1 | `AZ90021` | Participant only: B103, C101, D201 | 3 |
-| PUF-medarbejder 2 | `AZ90022` | Participant only: A203, B203, C201, D201 | 4 |
-
-`SBSYS-26-D201` has both PUF employees on it. `--reset` only deletes processes marked `meta.demo = "v2-adgang"` and the demo users' rows in the mock access table.
-
-To see the access control in a browser, start the local demo page. It runs the API against a fresh temporary SQLite database with the demo data (never the configured database) and serves a page on the same port, where you pick a test user, see what `GET /api/v2/runs/overview` returns for that `X-AZ-Ident`, and compare it with the expected runs for all test users:
-
-```bash
-uv run python scripts/demo_v2/server.py   # http://127.0.0.1:5175
-```
-
-Run the v2 tests (against a temporary SQLite database, no SQL Server needed):
+### Tests
 
 ```bash
 uv sync --extra dev
 uv run pytest
 ```
+
+The tests run on a temporary SQLite database. Every statement they execute is also compiled with the SQL Server dialect and parsed as T-SQL with `sqlglot` (`tests/mssql_check.py`); the SQL Server variants of the raw JSON SQL and the migrations (offline `--sql`) are checked in `tests/test_mssql_sql.py`.
 
 ---
 
