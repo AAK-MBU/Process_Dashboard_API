@@ -219,7 +219,7 @@ class ActionService:
 
     def _require_open(self, run: ProcessRun, step_run: ProcessStepRun) -> None:
         if step_run.status != StepRunStatus.ACTION_REQUIRED or not run.spiff_instance_id:
-            raise ActionRejected("The task is no longer waiting")
+            raise ActionRejected("Opgaven er allerede løst eller venter ikke længere. Genindlæs siden.")
 
     def _view(
         self,
