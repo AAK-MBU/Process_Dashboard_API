@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
-from sqlalchemy import JSON, String, event
+from sqlalchemy import JSON, Enum, Index, String, event
 from sqlmodel import Column, Field, Relationship, SQLModel
 
 from app.models.base import TimestampsMixin
@@ -18,7 +18,11 @@ if TYPE_CHECKING:
 class ProcessStepRunBase(SQLModel):
     """Base model for ProcessStepRun."""
 
-    status: StepRunStatus = Field(default=StepRunStatus.PENDING, max_length=25)
+    status: StepRunStatus = Field(
+        default=StepRunStatus.PENDING,
+        sa_type=Enum(StepRunStatus, length=25),
+        max_length=25,
+    )
     started_at: datetime | None = Field(default=None)
     finished_at: datetime | None = Field(default=None)
     failure: dict[str, Any] | None = Field(default=None, sa_column=Column(UnicodeJSON))
@@ -47,6 +51,7 @@ class ProcessStepRun(ProcessStepRunBase, TimestampsMixin, table=True):
     """ProcessStepRun database model."""
 
     __tablename__ = "process_step_run"
+    __table_args__ = (Index("ix_process_step_run_run_id_step_id", "run_id", "step_id"),)
 
     id: int | None = Field(default=None, primary_key=True)
     deleted_at: datetime | None = Field(
@@ -94,8 +99,9 @@ def set_finished_at(mapper, connection, target):
 
 @event.listens_for(ProcessStepRun, "before_update")
 def set_started_at(mapper, connection, target):
-    """Automatically set started_at when status changes to running."""
-    if target.status == StepRunStatus.RUNNING and target.started_at is None:
+    """Automatically set started_at when status changes to running or action_required."""
+    active = (StepRunStatus.RUNNING, StepRunStatus.ACTION_REQUIRED)
+    if target.status in active and target.started_at is None:
         target.started_at = datetime.now(timezone.utc)
 
 

@@ -1,33 +1,41 @@
-"""Modeller for adgangsstyring i API v2.
+"""Tabeller for sager og adgangsstyring i API v2.
 
-Kørslens SBSYS-sagsid står i ``process_run.sbsys_case_id``. To tabeller afgør, hvilke
-kørsler en bruger (identificeret ved az-ident) kan se:
+En kørsel hører til en sag via ``process_run.case_system`` og ``process_run.case_id``.
+To tabeller afgør, hvilke kørsler en bruger (identificeret ved az-ident) kan se:
 
-- ``mock_sbsys_case_access`` er en lokal stand-in for SBSYS' adgangstabel: én række
-  pr. (az-ident, sagsid), som brugeren har adgang til i SBSYS.
-- ``process_run_participant`` er workflowets egen deltagertabel: personer, der er
-  tilknyttet en kørsel eller et bestemt step i den, uanset sagsadgang.
+- ``case_access``: én række pr. (sagssystem, sag, az-ident), som har adgang til sagen
+  i sagssystemet. Rækkerne hentes fra sagssystemets klient, første gang sagen åbnes.
+- ``process_run_participant``: personer, der er tilknyttet en kørsel eller et bestemt
+  step i den, uanset sagsadgang.
 
-En kørsel er synlig, når brugeren har adgang til kørslens sag i SBSYS-tabellen ELLER
-står som aktiv deltager på kørslen. En kørsel uden sagsid kan kun ses via deltagertabellen.
+En kørsel er synlig, når brugeren har adgang til kørslens sag ELLER står som aktiv
+deltager på kørslen. En kørsel uden sag kan kun ses via deltagertabellen.
+
+``case`` holder de sager, API'et kender, med sagsnummer og enhed. ``workflow_type``
+holder de workflows, der kan startes på en sag. ``mock_case_system_case`` er testdata
+for sagssystemets klient (``TestDataCaseSystemClient``).
 """
 
 import re
 from datetime import datetime
 from enum import Enum
+from typing import Any
 
+from sqlalchemy import Column, UniqueConstraint
+from sqlalchemy import Enum as SAEnum
 from sqlmodel import Field, SQLModel
 
 from app.models.base import TimestampsMixin
-from app.models.process_run import ProcessRunCreate, ProcessRunListItem, ProcessRunPublic
+from app.models.process_run import UnicodeJSON
+from app.utils.datetime_utils import utc_now
 
-# Et az-ident er bogstaver og cifre (fx AZ12345). Punktum, bindestreg og underscore
+# Et az-ident er bogstaver og cifre (fx az12345). Punktum, bindestreg og underscore
 # tillades, så testbrugere og servicekonti kan bruge samme felt.
 _AZ_IDENT = re.compile(r"^[A-Za-z0-9._-]{1,50}$")
 
 
 def normalize_az_ident(value: str) -> str:
-    """Trim og skriv et az-ident med store bogstaver, så opslag ikke afhænger af casing.
+    """Trim og skriv et az-ident med små bogstaver, så opslag ikke afhænger af casing.
 
     Raises:
         ValueError: Hvis værdien er tom eller indeholder andet end bogstaver, cifre,
@@ -36,9 +44,9 @@ def normalize_az_ident(value: str) -> str:
     cleaned = (value or "").strip()
     if not _AZ_IDENT.match(cleaned):
         raise ValueError(
-            "Invalid az-ident: use 1-50 letters, digits, '.', '-' or '_' (e.g. 'AZ12345')"
+            "Invalid az-ident: use 1-50 letters, digits, '.', '-' or '_' (e.g. 'az12345')"
         )
-    return cleaned.upper()
+    return cleaned.lower()
 
 
 class ParticipantAccess(str, Enum):
@@ -51,17 +59,62 @@ class ParticipantAccess(str, Enum):
 class AccessSource(str, Enum):
     """Den vej, en bruger har fået adgang til en kørsel ad."""
 
-    SBSYS = "sbsys"
+    CASE = "case"
     PARTICIPANT = "participant"
 
 
-class SbsysCaseAccessMock(SQLModel, table=True):
-    """Mock af SBSYS' adgangstabel: brugeren med ``az_ident`` har adgang til sagen."""
+class CaseAccess(SQLModel, table=True):
+    """Brugeren med ``az_ident`` har adgang til sagen i sagssystemet."""
 
-    __tablename__ = "mock_sbsys_case_access"
+    __tablename__ = "case_access"
 
-    az_ident: str = Field(max_length=50, primary_key=True)
-    sbsys_case_id: str = Field(max_length=100, primary_key=True, index=True)
+    case_system: str = Field(max_length=50, primary_key=True)
+    case_id: str = Field(max_length=100, primary_key=True)
+    az_ident: str = Field(max_length=50, primary_key=True, index=True)
+
+
+class Case(SQLModel, table=True):
+    """En sag, API'et kender. Oprettes første gang en bruger med adgang åbner den."""
+
+    __tablename__ = "case"
+    __table_args__ = (UniqueConstraint("case_system", "case_id", name="uq_case_system_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    case_system: str = Field(max_length=50)
+    case_id: str = Field(max_length=100)
+    case_number: str | None = Field(default=None, max_length=100, index=True)
+    enhed: str | None = Field(default=None, max_length=255, index=True)
+    created_at: datetime = Field(default_factory=utc_now, nullable=False)
+    created_by: str | None = Field(default=None, max_length=50)
+
+
+class WorkflowType(SQLModel, table=True):
+    """Et workflow, der kan startes på en sag i ``case_system``."""
+
+    __tablename__ = "workflow_type"
+
+    key: str = Field(max_length=100, primary_key=True)
+    label: str = Field(max_length=255)
+    case_system: str = Field(max_length=50, index=True)
+    process_id: int = Field(foreign_key="process.id")
+    spiff_model: str = Field(max_length=255, description="Spiff-procesmodellens id")
+
+
+class MockCaseSystemCase(SQLModel, table=True):
+    """Testdata for sagssystemets klient: en sag med sagsnummer, enhed og adgang."""
+
+    __tablename__ = "mock_case_system_case"
+
+    case_system: str = Field(max_length=50, primary_key=True)
+    case_id: str = Field(max_length=100, primary_key=True)
+    case_number: str = Field(max_length=100, index=True)
+    enhed: str | None = Field(default=None, max_length=255)
+    title: str | None = Field(default=None, max_length=255)
+    access: list[str] | None = Field(
+        default=None,
+        sa_column=Column(UnicodeJSON, nullable=True),
+        description="az-idents med adgang til sagen",
+    )
 
 
 class ProcessRunParticipant(TimestampsMixin, table=True):
@@ -78,26 +131,30 @@ class ProcessRunParticipant(TimestampsMixin, table=True):
     run_id: int = Field(foreign_key="process_run.id", index=True)
     az_ident: str = Field(max_length=50, index=True)
     step_id: int | None = Field(default=None, foreign_key="process_step.id")
-    access: ParticipantAccess = Field(default=ParticipantAccess.VIEW, max_length=10)
+    access: ParticipantAccess = Field(
+        default=ParticipantAccess.VIEW, sa_type=SAEnum(ParticipantAccess, length=10)
+    )
     valid_from: datetime | None = Field(default=None)
     valid_to: datetime | None = Field(default=None)
     created_by: str | None = Field(default=None, max_length=255)
 
 
-# --- Request- og response-skemaer -------------------------------------------------
+# --- Admin-skemaer -----------------------------------------------------------------
 
 
 class RunCaseSet(SQLModel):
-    """Body til at knytte en kørsel til en SBSYS-sag."""
+    """Body til at knytte en kørsel til en sag."""
 
-    sbsys_case_id: str = Field(min_length=1, max_length=100)
+    case_system: str = Field(min_length=1, max_length=50)
+    case_id: str = Field(min_length=1, max_length=100)
 
 
 class RunCasePublic(SQLModel):
-    """En kørsels kobling til en SBSYS-sag."""
+    """En kørsels kobling til en sag."""
 
     run_id: int
-    sbsys_case_id: str
+    case_system: str
+    case_id: str
 
 
 class ParticipantCreate(SQLModel):
@@ -127,60 +184,37 @@ class ParticipantPublic(SQLModel):
     created_at: datetime
 
 
-class SbsysAccessCreate(SQLModel):
-    """Body til at give en bruger adgang til en sag i mock-tabellen."""
+class CaseAccessRow(SQLModel):
+    """En række i ``case_access``."""
 
+    case_system: str = Field(min_length=1, max_length=50)
+    case_id: str = Field(min_length=1, max_length=100)
     az_ident: str = Field(min_length=1, max_length=50)
-    sbsys_case_id: str = Field(min_length=1, max_length=100)
 
 
-class SbsysAccessPublic(SQLModel):
-    """En række i mock-tabellen for SBSYS-adgang."""
+class MockCaseCreate(SQLModel):
+    """En sag i sagssystemets testdata."""
 
-    az_ident: str
-    sbsys_case_id: str
-
-
-class ParticipantStepAccess(SQLModel):
-    """Et step, brugeren er tildelt som deltager, og hvad deltagerrækken tillader."""
-
-    step_id: int | None = Field(description="None = deltager på hele kørslen")
-    access: ParticipantAccess
+    case_system: str = Field(min_length=1, max_length=50)
+    case_id: str = Field(min_length=1, max_length=100)
+    case_number: str = Field(min_length=1, max_length=100)
+    enhed: str | None = None
+    title: str | None = None
+    access: list[str] = Field(default_factory=list)
 
 
-class RunAccessInfo(SQLModel):
-    """Hvorfor den kaldende bruger kan se kørslen."""
+class WorkflowTypeCreate(SQLModel):
+    """Body til at oprette eller ændre en workflowtype."""
 
-    sources: list[AccessSource] = Field(
-        default_factory=list, description="Adgangsveje: sbsys og/eller participant"
-    )
-    participant: list[ParticipantStepAccess] = Field(
-        default_factory=list, description="Aktive deltagerrækker for brugeren på kørslen"
-    )
-
-
-class UserAccessSummary(SQLModel):
-    """Overblik over, hvad et az-ident giver adgang til."""
-
-    az_ident: str
-    sbsys_case_ids: list[str]
-    participant_run_ids: list[int]
-    accessible_run_count: int
+    key: str = Field(min_length=1, max_length=100)
+    label: str = Field(min_length=1, max_length=255)
+    case_system: str = Field(min_length=1, max_length=50)
+    process_id: int
+    spiff_model: str = Field(min_length=1, max_length=255)
 
 
-class ProcessRunCreateV2(ProcessRunCreate):
-    """Opret en kørsel og knyt den eventuelt til en SBSYS-sag i samme kald."""
-
-    sbsys_case_id: str | None = Field(default=None, max_length=100)
-
-
-class ProcessRunListItemV2(ProcessRunListItem):
-    """Overbliksrække med den kaldende brugers adgangsveje."""
-
-    access: RunAccessInfo = Field(default_factory=RunAccessInfo)
-
-
-class ProcessRunDetailV2(ProcessRunPublic):
-    """En kørsel med steps og den kaldende brugers adgangsveje."""
-
-    access: RunAccessInfo = Field(default_factory=RunAccessInfo)
+def json_list(value: Any) -> list[str]:
+    """En JSON-liste af strenge fra en kolonne, der kan være tom."""
+    if not value:
+        return []
+    return [str(item) for item in value]

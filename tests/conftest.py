@@ -1,34 +1,115 @@
 """Fælles fixtures. Testene kører mod en midlertidig SQLite-fil i stedet for SQL Server.
 
 ``DATABASE_URL`` skal sættes, før ``app`` importeres, fordi databasemotoren oprettes
-ved import.
+ved import. Hver SQL-sætning, testene udfører, oversættes desuden til SQL Server-dialekten
+og parses som T-SQL (``tests/mssql_check.py``), så syntaks, SQL Server afviser, fanges.
 """
 
 import os
+import sys
 import tempfile
+import time
+import uuid
 from collections.abc import Iterator
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
 _DB_FILE = os.path.join(tempfile.mkdtemp(prefix="pda-tests-"), "test.db")
 os.environ["DATABASE_URL"] = f"sqlite:///{_DB_FILE}"
+os.environ.setdefault("ACTION_REF_SECRET", "test-action-ref-secret")
 
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from jose import jwt  # noqa: E402
+from sqlalchemy import event  # noqa: E402
 from sqlmodel import Session, SQLModel  # noqa: E402
 
+import mock_spiff.app as mock_spiff_app  # noqa: E402
+from app.core.config import settings  # noqa: E402
 from app.db.database import engine  # noqa: E402
+from app.integrations.spiff import SpiffClient, get_spiff_client  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import (  # noqa: E402
     ApiKeyCreate,
+    CaseAccess,
     Process,
     ProcessRun,
+    ProcessRunCreate,
     ProcessRunParticipant,
     ProcessStep,
-    SbsysCaseAccessMock,
 )
 from app.services.auth_service import AuthService  # noqa: E402
 from app.services.run_service import ProcessRunService  # noqa: E402
+from tests.mssql_check import assert_mssql_compatible  # noqa: E402
+
+# --- ES256-nøglepar til X-User-Assertion ---------------------------------------------
+
+_PRIVATE_KEY = ec.generate_private_key(ec.SECP256R1())
+PRIVATE_PEM = _PRIVATE_KEY.private_bytes(
+    serialization.Encoding.PEM,
+    serialization.PrivateFormat.PKCS8,
+    serialization.NoEncryption(),
+).decode()
+PUBLIC_PEM = (
+    _PRIVATE_KEY.public_key()
+    .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    .decode()
+)
+settings.BFF_ASSERTION_PUBLIC_KEY = PUBLIC_PEM
+settings.ACTION_REF_SECRET = os.environ["ACTION_REF_SECRET"]
+
+
+def assertion(
+    sub: str,
+    *,
+    iss: str = "pov-bff",
+    aud: str = "pov-api-v2",
+    lifetime: int = 30,
+    iat_offset: int = 0,
+    key: str = PRIVATE_PEM,
+    algorithm: str = "ES256",
+) -> str:
+    """En BFF-assertion for ``sub``, signeret med testnøglen."""
+    now = int(time.time()) + iat_offset
+    claims = {
+        "iss": iss,
+        "aud": aud,
+        "sub": sub,
+        "iat": now,
+        "exp": now + lifetime,
+        "jti": uuid.uuid4().hex,
+    }
+    return jwt.encode(claims, key, algorithm=algorithm)
+
+
+# --- SQL Server-tjek af alle sætninger -----------------------------------------------
+
+
+@event.listens_for(engine, "before_execute")
+def _check_mssql(conn, clauseelement, multiparams, params, execution_options):
+    assert_mssql_compatible(clauseelement)
+
+
+# --- Mock-Spiff ----------------------------------------------------------------------
+
+
+@pytest.fixture()
+def spiff() -> Iterator[SpiffClient]:
+    """En SpiffClient mod mock-Spiff (in-process), sat ind som API'ets Spiff-klient."""
+    mock_spiff_app.reset()
+    client = SpiffClient("http://mock-spiff", http=TestClient(mock_spiff_app.app))
+    app.dependency_overrides[get_spiff_client] = lambda: client
+    yield client
+    app.dependency_overrides.pop(get_spiff_client, None)
+
+
+# --- Database og klient ----------------------------------------------------------------
 
 
 @pytest.fixture()
@@ -47,18 +128,26 @@ def session(client) -> Iterator[Session]:
 
 @pytest.fixture()
 def keys(session) -> dict[str, str]:
-    """En admin- og en user-nøgle."""
+    """En admin-, en user- og en bff-nøgle."""
     auth = AuthService(session)
-    admin = auth.create_api_key(ApiKeyCreate(name="admin", role="admin"))
-    user = auth.create_api_key(ApiKeyCreate(name="user", role="user"))
-    return {"admin": admin.key, "user": user.key}
+    return {
+        role: auth.create_api_key(ApiKeyCreate(name=role, role=role)).key
+        for role in ("admin", "user", "bff")
+    }
 
 
 def headers(key: str, az: str | None = None) -> dict[str, str]:
+    """Nøgle og, hvis ``az`` er givet, en gyldig assertion for brugeren."""
     result = {"X-API-Key": key}
     if az is not None:
-        result["X-AZ-Ident"] = az
+        result["X-User-Assertion"] = assertion(az.lower())
     return result
+
+
+@pytest.fixture()
+def user(keys):
+    """``user("az1")`` → headere for et brugerkald via BFF-nøglen."""
+    return lambda az: headers(keys["bff"], az)
 
 
 class World:
@@ -80,20 +169,19 @@ class World:
         for step in self.steps:
             db.refresh(step)
 
-    def run(self, entity: str, case: str | None = None) -> int:
-        from app.models import ProcessRunCreate
-
+    def run(self, entity: str, case: str | None = None, meta: dict | None = None) -> int:
         run = ProcessRunService(self.db).create_run_with_steps(
-            ProcessRunCreate(entity_id=entity, process_id=self.process.id)
+            ProcessRunCreate(entity_id=entity, process_id=self.process.id, meta=meta or {})
         )
         if case:
-            run.sbsys_case_id = case
+            run.case_system = "sbsys"
+            run.case_id = case
             self.db.add(run)
             self.db.commit()
         return run.id
 
-    def sbsys(self, az: str, case: str) -> None:
-        self.db.add(SbsysCaseAccessMock(az_ident=az, sbsys_case_id=case))
+    def case_access(self, az: str, case: str) -> None:
+        self.db.add(CaseAccess(case_system="sbsys", case_id=case, az_ident=az.lower()))
         self.db.commit()
 
     def participant(
@@ -107,7 +195,7 @@ class World:
         self.db.add(
             ProcessRunParticipant(
                 run_id=run_id,
-                az_ident=az,
+                az_ident=az.lower(),
                 step_id=step_id,
                 valid_from=valid_from,
                 valid_to=valid_to,

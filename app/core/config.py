@@ -62,6 +62,35 @@ class Settings(BaseSettings):
         description=("Token for authenticating with the automation server for rerun operations"),
     )
 
+    # Database: create missing tables at startup (fresh dev databases). Deployments
+    # migrate with `alembic upgrade head` before start and may switch this off.
+    DB_CREATE_ALL: bool = Field(default=True)
+
+    # --- API v2 ---------------------------------------------------------------
+    # The BFF's public key (PEM) for verifying X-User-Assertion (ES256), inline or as a file.
+    BFF_ASSERTION_PUBLIC_KEY: str | None = Field(default=None)
+    BFF_ASSERTION_PUBLIC_KEY_FILE: str | None = Field(default=None)
+    # Tests only: accept X-AZ-Ident instead of X-User-Assertion.
+    V2_ALLOW_PLAIN_AZ_IDENT: bool = Field(default=False)
+
+    # HS256 secret for signing action refs, and how long a ref is valid.
+    ACTION_REF_SECRET: str | None = Field(default=None)
+    ACTION_REF_TTL_SECONDS: int = Field(default=1800)
+
+    # Spiff Arena. Either a static bearer token, or client credentials for a token URL.
+    SPIFF_URL: str | None = Field(default=None)
+    SPIFF_TOKEN: str | None = Field(default=None)
+    SPIFF_CLIENT_ID: str | None = Field(default=None)
+    SPIFF_CLIENT_SECRET: str | None = Field(default=None)
+    SPIFF_TOKEN_URL: str | None = Field(default=None)
+    SPIFF_TIMEOUT_SECONDS: float = Field(default=10.0)
+
+    # Case systems. SBSYS_CASE_REF_KIND decides what {case_ref} in PUT /cases/sbsys/{case_ref}
+    # is: the SBSYS sag id ("sag_id") or the case number ("sagsnummer").
+    SBSYS_CASE_REF_KIND: str = Field(default="sag_id")
+    # Which CaseSystemClient answers for SBSYS. Only "testdata" exists for now.
+    SBSYS_CLIENT: str = Field(default="testdata")
+
 
 # Global settings instance
 settings = Settings()

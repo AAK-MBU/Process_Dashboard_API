@@ -2,8 +2,9 @@
 
 from fastapi import APIRouter
 
-from app.api.dependencies import AzIdentDep, RunAccessServiceDep
-from app.models import UserAccessSummary
+from app.api.dependencies import RunAccessServiceDep
+from app.api.v2.identity import V2User
+from app.models.v2 import UserAccessSummary
 
 router = APIRouter()
 
@@ -13,10 +14,9 @@ router = APIRouter()
     response_model=UserAccessSummary,
     summary="Adgang for den kaldende bruger",
     description=(
-        "Sager i SBSYS-adgangstabellen, kørsler brugeren er aktiv deltager på, og antal "
-        "kørsler brugeren kan se. Brugeren angives med X-AZ-Ident."
+        "Sager i case_access, kørsler brugeren er aktiv deltager på, og antal kørsler "
+        "brugeren kan se."
     ),
 )
-def get_my_access(az_ident: AzIdentDep, access: RunAccessServiceDep) -> UserAccessSummary:
-    """Opsummér az-identets adgang."""
+def get_my_access(az_ident: V2User, access: RunAccessServiceDep) -> UserAccessSummary:
     return access.summary(az_ident)

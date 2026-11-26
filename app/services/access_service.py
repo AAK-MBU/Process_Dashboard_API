@@ -1,34 +1,32 @@
-"""Adgangsstyring for API v2: hvilke kørsler et az-ident kan se.
+"""Adgangsstyring for API v2: hvilke kørsler og sager et az-ident kan se.
 
 En kørsel er synlig for et az-ident, når mindst én af disse gælder:
 
-- kørslen er knyttet til en SBSYS-sag (``process_run_case``), og az-identet har adgang
-  til sagen i ``mock_sbsys_case_access``
+- ``case_access`` har en række med kørslens ``(case_system, case_id)`` og az-identet
 - az-identet står som aktiv deltager på kørslen i ``process_run_participant``
 
-Begge betingelser er EXISTS-subqueries på ``process_run.id``, så filteret ligger i
-samme forespørgsel som kørslerne, og sidevisning og total kun tæller tilladte kørsler.
+Begge betingelser er EXISTS-subqueries på ``process_run``, så filteret ligger i samme
+forespørgsel som kørslerne, og sidevisning og total kun tæller tilladte kørsler.
 """
 
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.core.exceptions import ResourceNotFoundError, RunNotFoundError
 from app.models import (
     AccessSource,
+    CaseAccess,
     ParticipantCreate,
-    ParticipantStepAccess,
     ProcessRun,
     ProcessRunParticipant,
     ProcessStep,
-    RunAccessInfo,
-    SbsysCaseAccessMock,
-    UserAccessSummary,
     normalize_az_ident,
 )
+from app.models.v2 import CaseRef, RunAccess, UserAccessSummary
 
 
 def naive_utc(value: datetime | None) -> datetime | None:
@@ -65,26 +63,34 @@ class RunAccessService:
             ),
         )
 
-    def accessible_clause(self, az_ident: str, now: datetime | None = None):
-        """WHERE-betingelse på ``ProcessRun``: SBSYS-adgang ELLER aktiv deltager."""
-        now = now or _now()
-        via_sbsys = (
-            select(SbsysCaseAccessMock.az_ident)
+    @staticmethod
+    def case_access_clause(az_ident: str, case_system, case_id):
+        """EXISTS: az-identet har adgang til sagen (kolonner eller værdier)."""
+        return (
+            select(CaseAccess.az_ident)
             .where(
-                SbsysCaseAccessMock.sbsys_case_id == ProcessRun.sbsys_case_id,
-                SbsysCaseAccessMock.az_ident == az_ident,
+                CaseAccess.case_system == case_system,
+                CaseAccess.case_id == case_id,
+                CaseAccess.az_ident == az_ident,
             )
             .exists()
         )
-        via_participant = (
+
+    def participant_clause(self, az_ident: str, now: datetime | None = None):
+        """EXISTS: az-identet er aktiv deltager på ``process_run``."""
+        return (
             select(ProcessRunParticipant.id)
             .where(
                 ProcessRunParticipant.run_id == ProcessRun.id,
-                self._active_participant(az_ident, now),
+                self._active_participant(az_ident, now or _now()),
             )
             .exists()
         )
-        return or_(via_sbsys, via_participant)
+
+    def accessible_clause(self, az_ident: str, now: datetime | None = None):
+        """WHERE-betingelse på ``ProcessRun``: sagsadgang ELLER aktiv deltager."""
+        via_case = self.case_access_clause(az_ident, ProcessRun.case_system, ProcessRun.case_id)
+        return or_(via_case, self.participant_clause(az_ident, now))
 
     def filter_statement(self, statement, az_ident: str):
         """Begræns en ``select(ProcessRun)`` til de kørsler, az-identet kan se."""
@@ -99,45 +105,62 @@ class RunAccessService:
         )
         return self.db.exec(statement).first() is not None
 
-    def access_info(self, az_ident: str, run_ids: Iterable[int]) -> dict[int, RunAccessInfo]:
-        """Adgangsveje pr. kørsel for az-identet. Kørsler uden adgang får en tom info."""
-        ids = list(run_ids)
-        info = {run_id: RunAccessInfo() for run_id in ids}
-        if not ids:
-            return info
+    def has_case_access(self, az_ident: str, case_system: str, case_id: str) -> bool:
+        """Om az-identet har en række i ``case_access`` for sagen."""
+        return self.db.get(CaseAccess, (case_system, case_id, az_ident)) is not None
 
-        sbsys_runs = self.db.exec(
+    def can_see_case(self, az_ident: str, case_system: str, case_id: str) -> bool:
+        """Sagsadgang, eller aktiv deltager på en (ikke slettet) kørsel på sagen."""
+        if self.has_case_access(az_ident, case_system, case_id):
+            return True
+        statement = select(ProcessRun.id).where(
+            ProcessRun.case_system == case_system,
+            ProcessRun.case_id == case_id,
+            ProcessRun.deleted_at.is_(None),
+            self.participant_clause(az_ident),
+        )
+        return self.db.exec(statement).first() is not None
+
+    def access_info(self, az_ident: str, runs: Iterable[ProcessRun]) -> dict[int, RunAccess]:
+        """Adgangsveje pr. kørsel for az-identet. Kørsler uden adgang får en tom info."""
+        runs = list(runs)
+        info = {run.id: RunAccess() for run in runs}
+        if not runs:
+            return info
+        ids = [run.id for run in runs]
+
+        case_rows = self.db.exec(
             select(ProcessRun.id)
             .join(
-                SbsysCaseAccessMock,
-                SbsysCaseAccessMock.sbsys_case_id == ProcessRun.sbsys_case_id,
+                CaseAccess,
+                and_(
+                    CaseAccess.case_system == ProcessRun.case_system,
+                    CaseAccess.case_id == ProcessRun.case_id,
+                ),
             )
-            .where(ProcessRun.id.in_(ids), SbsysCaseAccessMock.az_ident == az_ident)
+            .where(ProcessRun.id.in_(ids), CaseAccess.az_ident == az_ident)
         ).all()
-        for run_id in sbsys_runs:
-            info[run_id].sources.append(AccessSource.SBSYS)
+        for run_id in set(case_rows):
+            info[run_id].sources.append(AccessSource.CASE)
 
-        participants = self.db.exec(
-            select(ProcessRunParticipant)
+        participant_runs = self.db.exec(
+            select(ProcessRunParticipant.run_id)
             .where(
                 ProcessRunParticipant.run_id.in_(ids),
                 self._active_participant(az_ident, _now()),
             )
-            .order_by(ProcessRunParticipant.id)
+            .distinct()
         ).all()
-        for row in participants:
-            entry = info[row.run_id]
-            if AccessSource.PARTICIPANT not in entry.sources:
-                entry.sources.append(AccessSource.PARTICIPANT)
-            entry.participant.append(ParticipantStepAccess(step_id=row.step_id, access=row.access))
+        for run_id in participant_runs:
+            info[run_id].sources.append(AccessSource.PARTICIPANT)
         return info
 
     def summary(self, az_ident: str) -> UserAccessSummary:
         """Hvad az-identet har adgang til: sager, deltagerkørsler og antal synlige kørsler."""
-        case_ids = self.db.exec(
-            select(SbsysCaseAccessMock.sbsys_case_id)
-            .where(SbsysCaseAccessMock.az_ident == az_ident)
-            .order_by(SbsysCaseAccessMock.sbsys_case_id)
+        cases = self.db.exec(
+            select(CaseAccess.case_system, CaseAccess.case_id)
+            .where(CaseAccess.az_ident == az_ident)
+            .order_by(CaseAccess.case_system, CaseAccess.case_id)
         ).all()
         participant_runs = self.db.exec(
             select(ProcessRunParticipant.run_id)
@@ -146,18 +169,39 @@ class RunAccessService:
             .order_by(ProcessRunParticipant.run_id)
         ).all()
         visible = self.db.exec(
-            select(ProcessRun.id).where(
+            select(func.count(ProcessRun.id)).where(
                 ProcessRun.deleted_at.is_(None), self.accessible_clause(az_ident)
             )
-        ).all()
+        ).one()
         return UserAccessSummary(
             az_ident=az_ident,
-            sbsys_case_ids=list(case_ids),
-            participant_run_ids=list(participant_runs),
-            accessible_run_count=len(visible),
+            cases=[CaseRef(case_system=s, case_id=c) for s, c in cases],
+            participant_runs=list(participant_runs),
+            visible_run_count=int(visible),
         )
 
-    # --- Vedligeholdelse (admin) -----------------------------------------------
+    # --- Vedligeholdelse -------------------------------------------------------
+
+    def store_case_access(self, case_system: str, case_id: str, az_idents: Iterable[str]) -> None:
+        """Gem adgangsrækker for sagen. Eksisterende rækker bevares (idempotent)."""
+        wanted = {normalize_az_ident(az) for az in az_idents}
+        existing = set(
+            self.db.exec(
+                select(CaseAccess.az_ident).where(
+                    CaseAccess.case_system == case_system, CaseAccess.case_id == case_id
+                )
+            ).all()
+        )
+        missing = wanted - existing
+        if not missing:
+            return
+        for az in sorted(missing):
+            self.db.add(CaseAccess(case_system=case_system, case_id=case_id, az_ident=az))
+        try:
+            self.db.commit()
+        except IntegrityError:
+            # En samtidig forespørgsel nåede at gemme de samme rækker.
+            self.db.rollback()
 
     def _get_run(self, run_id: int) -> ProcessRun:
         run = self.db.get(ProcessRun, run_id)
@@ -165,37 +209,38 @@ class RunAccessService:
             raise RunNotFoundError(run_id)
         return run
 
-    def get_case(self, run_id: int) -> str:
-        """Kørslens SBSYS-sagsid.
+    def get_case(self, run_id: int) -> tuple[str, str]:
+        """Kørslens sag.
 
         Raises:
-            ResourceNotFoundError: Hvis kørslen ikke findes eller ikke har et sagsid
+            ResourceNotFoundError: Hvis kørslen ikke findes eller ikke har en sag
         """
         run = self._get_run(run_id)
-        if not run.sbsys_case_id:
+        if not run.case_system or not run.case_id:
             raise ResourceNotFoundError("Run case link", run_id)
-        return run.sbsys_case_id
+        return run.case_system, run.case_id
 
-    def set_case(self, run_id: int, sbsys_case_id: str) -> str:
-        """Sæt kørslens SBSYS-sagsid. Et eksisterende sagsid overskrives."""
+    def set_case(self, run_id: int, case_system: str, case_id: str) -> tuple[str, str]:
+        """Sæt kørslens sag. En eksisterende sag overskrives."""
         run = self._get_run(run_id)
-        case_id = sbsys_case_id.strip()
-        if not case_id:
-            raise ValueError("sbsys_case_id cannot be empty")
-        run.sbsys_case_id = case_id
+        system, key = case_system.strip(), case_id.strip()
+        if not system or not key:
+            raise ValueError("case_system and case_id cannot be empty")
+        run.case_system, run.case_id = system, key
         self.db.add(run)
         self.db.commit()
-        return case_id
+        return system, key
 
     def clear_case(self, run_id: int) -> None:
-        """Nulstil kørslens SBSYS-sagsid.
+        """Fjern kørslens sag.
 
         Raises:
-            ResourceNotFoundError: Hvis kørslen ikke findes eller ikke har et sagsid
+            ResourceNotFoundError: Hvis kørslen ikke findes eller ikke har en sag
         """
         self.get_case(run_id)
         run = self._get_run(run_id)
-        run.sbsys_case_id = None
+        run.case_system = None
+        run.case_id = None
         self.db.add(run)
         self.db.commit()
 
@@ -249,37 +294,39 @@ class RunAccessService:
         self.db.delete(row)
         self.db.commit()
 
-    def list_mock_access(self, az_ident: str | None = None) -> list[SbsysCaseAccessMock]:
-        """Rækker i mock-tabellen, eventuelt kun for ét az-ident."""
-        statement = select(SbsysCaseAccessMock)
+    def list_case_access(
+        self, az_ident: str | None = None, case_system: str | None = None
+    ) -> list[CaseAccess]:
+        """Rækker i ``case_access``, eventuelt kun for ét az-ident og/eller sagssystem."""
+        statement = select(CaseAccess)
         if az_ident:
-            statement = statement.where(
-                SbsysCaseAccessMock.az_ident == normalize_az_ident(az_ident)
-            )
+            statement = statement.where(CaseAccess.az_ident == normalize_az_ident(az_ident))
+        if case_system:
+            statement = statement.where(CaseAccess.case_system == case_system)
         statement = statement.order_by(
-            SbsysCaseAccessMock.az_ident, SbsysCaseAccessMock.sbsys_case_id
+            CaseAccess.az_ident, CaseAccess.case_system, CaseAccess.case_id
         )
         return list(self.db.exec(statement).all())
 
-    def add_mock_access(self, az_ident: str, sbsys_case_id: str) -> SbsysCaseAccessMock:
+    def add_case_access(self, case_system: str, case_id: str, az_ident: str) -> CaseAccess:
         """Giv az-identet adgang til sagen. Findes rækken, returneres den uændret."""
-        key = (normalize_az_ident(az_ident), sbsys_case_id.strip())
-        if not key[1]:
-            raise ValueError("sbsys_case_id cannot be empty")
-        row = self.db.get(SbsysCaseAccessMock, key)
+        key = (case_system.strip(), case_id.strip(), normalize_az_ident(az_ident))
+        if not key[0] or not key[1]:
+            raise ValueError("case_system and case_id cannot be empty")
+        row = self.db.get(CaseAccess, key)
         if row:
             return row
-        row = SbsysCaseAccessMock(az_ident=key[0], sbsys_case_id=key[1])
+        row = CaseAccess(case_system=key[0], case_id=key[1], az_ident=key[2])
         self.db.add(row)
         self.db.commit()
         self.db.refresh(row)
         return row
 
-    def remove_mock_access(self, az_ident: str, sbsys_case_id: str) -> None:
+    def remove_case_access(self, case_system: str, case_id: str, az_ident: str) -> None:
         """Fjern az-identets adgang til sagen."""
-        key = (normalize_az_ident(az_ident), sbsys_case_id.strip())
-        row = self.db.get(SbsysCaseAccessMock, key)
+        key = (case_system.strip(), case_id.strip(), normalize_az_ident(az_ident))
+        row = self.db.get(CaseAccess, key)
         if not row:
-            raise ResourceNotFoundError("SBSYS access", f"{key[0]}/{key[1]}")
+            raise ResourceNotFoundError("Case access", "/".join(key))
         self.db.delete(row)
         self.db.commit()

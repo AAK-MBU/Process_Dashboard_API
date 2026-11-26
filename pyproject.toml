@@ -23,6 +23,7 @@ dependencies = [
     "python-jose[cryptography]>=3.3.0",
     "fastapi-pagination>=0.14.3",
     "httpx>=0.24.0",
+    "alembic>=1.13",
 ]
 
 [project.optional-dependencies]
@@ -30,6 +31,7 @@ dev = [
     "ruff>=0.1.0",
     "mypy>=1.7.0",
     "pytest>=9.2.0",
+    "sqlglot>=25",
 ]
 
 [build-system]

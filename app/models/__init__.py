@@ -2,21 +2,19 @@
 
 from app.models.access import (
     AccessSource,
+    Case,
+    CaseAccess,
+    CaseAccessRow,
+    MockCaseCreate,
+    MockCaseSystemCase,
     ParticipantAccess,
     ParticipantCreate,
     ParticipantPublic,
-    ParticipantStepAccess,
-    ProcessRunCreateV2,
-    ProcessRunDetailV2,
-    ProcessRunListItemV2,
     ProcessRunParticipant,
-    RunAccessInfo,
     RunCasePublic,
     RunCaseSet,
-    SbsysAccessCreate,
-    SbsysAccessPublic,
-    SbsysCaseAccessMock,
-    UserAccessSummary,
+    WorkflowType,
+    WorkflowTypeCreate,
     normalize_az_ident,
 )
 from app.models.api_key import (
@@ -62,21 +60,19 @@ from app.models.search import MatchedField
 __all__ = [
     # Access (v2)
     "AccessSource",
+    "Case",
+    "CaseAccess",
+    "CaseAccessRow",
+    "MockCaseCreate",
+    "MockCaseSystemCase",
     "ParticipantAccess",
     "ParticipantCreate",
     "ParticipantPublic",
-    "ParticipantStepAccess",
-    "ProcessRunCreateV2",
-    "ProcessRunDetailV2",
-    "ProcessRunListItemV2",
     "ProcessRunParticipant",
-    "RunAccessInfo",
     "RunCasePublic",
     "RunCaseSet",
-    "SbsysAccessCreate",
-    "SbsysAccessPublic",
-    "SbsysCaseAccessMock",
-    "UserAccessSummary",
+    "WorkflowType",
+    "WorkflowTypeCreate",
     "normalize_az_ident",
     # Audit Log
     "AuditLog",
@@ -135,4 +131,3 @@ ProcessStepPublic.model_rebuild()
 ProcessRunPublic.model_rebuild()
 ProcessStepRunPublic.model_rebuild()
 AuditLog.model_rebuild()
-ProcessRunDetailV2.model_rebuild()

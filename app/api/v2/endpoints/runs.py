@@ -1,178 +1,149 @@
-"""Kørsler i API v2: alt filtreres på den kaldende brugers adgang.
+"""Kørsler i API v2. Alt filtreres på den kaldende brugers adgang (kontraktens afsnit 2–4).
 
-Brugerkald kræver ``X-AZ-Ident``. En kørsel er synlig, når brugeren har adgang til
-kørslens SBSYS-sag eller er aktiv deltager på kørslen (se ``RunAccessService``).
+Brugerkald kræver en BFF-nøgle og ``X-User-Assertion`` (se ``app.api.v2.identity``).
 Kobling til sag og deltagere vedligeholdes med en admin-nøgle.
 """
 
 from collections.abc import Sequence
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi_pagination import Page, Params
 from fastapi_pagination.ext.sqlmodel import paginate
-from sqlalchemy.orm import selectinload
 
-from app.api.dependencies import (
-    AzIdentDep,
-    RequireAdminKey,
-    RequireApiKey,
-    RunAccessServiceDep,
-    RunServiceDep,
-)
-from app.api.v1.endpoints.runs import RunFilters, _to_list_items
+from app.api.dependencies import RequireAdminKey, RunAccessServiceDep
+from app.api.v2.deps import ActionServiceDep, RunFiltersDep, V2RunServiceDep
+from app.api.v2.identity import V2User
 from app.core.pagination import add_pagination_links
 from app.db.database import SessionDep
-from app.models import (
-    ParticipantCreate,
-    ParticipantPublic,
-    ProcessRun,
-    ProcessRunCreate,
-    ProcessRunCreateV2,
-    ProcessRunDetailV2,
-    ProcessRunListItemV2,
-    ProcessStepRun,
-    RunCasePublic,
-    RunCaseSet,
-)
+from app.models import ParticipantCreate, ParticipantPublic, ProcessRun, RunCasePublic, RunCaseSet
+from app.models.v2 import CountsRequest, FacetValue, RunRow, RunWithSteps
 
 router = APIRouter()
 
 
-@router.get(
-    "/overview",
-    response_model=Page[ProcessRunListItemV2],
-    summary="Kørsler, brugeren kan se, som tabelrækker",
-    description=(
-        "Samme filtre, sortering og sidevisning som GET /api/v1/runs/overview, men kun "
-        "kørsler, hvor X-AZ-Ident har adgang til sagen i SBSYS-adgangstabellen eller er "
-        "aktiv deltager. Hver række har kørslens SBSYS-sag og brugerens adgangsveje."
-    ),
-)
-def list_accessible_runs_overview(
+def _bad_request(e: ValueError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/", response_model=Page[RunWithSteps], summary="Synlige kørsler med steps")
+def list_runs(
     request: Request,
     response: Response,
     session: SessionDep,
-    run_service: RunServiceDep,
-    access: RunAccessServiceDep,
-    api_key: RequireApiKey,
-    az_ident: AzIdentDep,
-    filters: RunFilters = Depends(),
+    az_ident: V2User,
+    service: V2RunServiceDep,
+    actions: ActionServiceDep,
+    filters: RunFiltersDep,
     params: Params = Depends(),
-) -> Page[ProcessRunListItemV2]:
-    """List synlige kørsler med en fast mængde forespørgsler pr. side."""
-    statement = access.filter_statement(filters.statement(run_service, api_key), az_ident)
-    statement = statement.options(
-        selectinload(ProcessRun.steps).selectinload(ProcessStepRun.step),
-        selectinload(ProcessRun.process),
-    )
+) -> Page[RunWithSteps]:
+    """Kørsler med steps, ikon og handlinger pr. step."""
+    try:
+        statement = service.with_loading(service.statement(filters, az_ident))
+    except ValueError as e:
+        raise _bad_request(e) from e
 
-    def transform(runs: Sequence[ProcessRun]) -> list[ProcessRunListItemV2]:
-        info = access.access_info(az_ident, [run.id for run in runs])
-        return [
-            ProcessRunListItemV2(**item.model_dump(), access=info[item.id])
-            for item in _to_list_items(runs)
-        ]
+    def transform(runs: Sequence[ProcessRun]) -> list[RunWithSteps]:
+        return service.to_runs_with_steps(runs, az_ident, actions)
 
-    page_data = paginate(session, statement, params, transformer=transform)
-    add_pagination_links(request, response, page_data)
-    return page_data
+    page = paginate(session, statement, params, transformer=transform)
+    add_pagination_links(request, response, page)
+    return page
 
 
-@router.post(
-    "/",
-    response_model=ProcessRunDetailV2,
-    status_code=status.HTTP_201_CREATED,
-    summary="Opret en kørsel, eventuelt knyttet til en SBSYS-sag",
-)
-def create_run(
-    body: ProcessRunCreateV2,
-    run_service: RunServiceDep,
-    access: RunAccessServiceDep,
-    admin_key: RequireAdminKey,
-) -> ProcessRunDetailV2:
-    """Opret kørslen med steps, og knyt den til sagen, hvis sbsys_case_id er givet."""
-    case_id = None
-    if body.sbsys_case_id is not None:
-        case_id = body.sbsys_case_id.strip()
-        if not case_id:
-            raise HTTPException(status_code=400, detail="sbsys_case_id cannot be empty")
-    run = run_service.create_run_with_steps(
-        ProcessRunCreate.model_validate(body.model_dump(exclude={"sbsys_case_id"}))
-    )
-    if case_id:
-        access.set_case(run.id, case_id)
-        run_service.db.refresh(run)
-    return ProcessRunDetailV2.model_validate(run, from_attributes=True)
-
-
-@router.get(
-    "/{run_id}",
-    response_model=ProcessRunDetailV2,
-    summary="En kørsel, brugeren kan se",
-    description="404, hvis kørslen ikke findes, eller X-AZ-Ident ikke har adgang til den.",
-)
-def get_accessible_run(
-    run_id: int,
+@router.get("/overview", response_model=Page[RunRow], summary="Synlige kørsler som tabelrækker")
+def list_runs_overview(
+    request: Request,
+    response: Response,
     session: SessionDep,
-    access: RunAccessServiceDep,
-    az_ident: AzIdentDep,
-) -> ProcessRunDetailV2:
-    """Hent kørslen med steps, sag og adgangsveje."""
-    if not access.can_access(run_id, az_ident):
+    az_ident: V2User,
+    service: V2RunServiceDep,
+    filters: RunFiltersDep,
+    params: Params = Depends(),
+) -> Page[RunRow]:
+    """Rækker med stepoptælling, aktuelt step og adgangsveje."""
+    try:
+        statement = service.with_loading(service.statement(filters, az_ident))
+    except ValueError as e:
+        raise _bad_request(e) from e
+    page = paginate(
+        session, statement, params, transformer=lambda runs: service.to_rows(runs, az_ident)
+    )
+    add_pagination_links(request, response, page)
+    return page
+
+
+@router.post("/counts", response_model=dict[str, int], summary="Antal synlige kørsler pr. spand")
+def count_runs(body: CountsRequest, az_ident: V2User, service: V2RunServiceDep) -> dict[str, int]:
+    """Hver spand er de fælles filtre AND spandens egne filtre."""
+    try:
+        return service.counts(body, az_ident)
+    except ValueError as e:
+        raise _bad_request(e) from e
+
+
+@router.get("/facets", response_model=list[FacetValue], summary="Værdier og antal for et felt")
+def run_facets(
+    az_ident: V2User,
+    service: V2RunServiceDep,
+    filters: RunFiltersDep,
+    field: str = Query(..., description="process_id eller meta.<felt>"),
+) -> list[FacetValue]:
+    try:
+        return service.facets(field, filters, az_ident)
+    except ValueError as e:
+        raise _bad_request(e) from e
+
+
+@router.get("/{run_id}", response_model=RunWithSteps, summary="En synlig kørsel med steps")
+def get_run(
+    run_id: int, az_ident: V2User, service: V2RunServiceDep, actions: ActionServiceDep
+) -> RunWithSteps:
+    """404, hvis kørslen ikke findes, eller brugeren ikke kan se den."""
+    run = service.get_visible_run(run_id, az_ident)
+    if run is None:
         raise HTTPException(status_code=404, detail="Process run not found")
-    run = session.get(ProcessRun, run_id)
-    detail = ProcessRunDetailV2.model_validate(run, from_attributes=True)
-    detail.access = access.access_info(az_ident, [run_id])[run_id]
-    return detail
+    return service.to_runs_with_steps([run], az_ident, actions)[0]
 
 
-@router.get(
-    "/{run_id}/case",
-    response_model=RunCasePublic,
-    summary="Kørslens SBSYS-sag",
-)
+# --- Admin: sagskobling og deltagere ------------------------------------------------
+
+
+@router.get("/{run_id}/case", response_model=RunCasePublic, summary="[Admin] Kørslens sag")
 def get_run_case(
     run_id: int, access: RunAccessServiceDep, admin_key: RequireAdminKey
 ) -> RunCasePublic:
-    """Hent kørslens sagskobling (404, hvis den ikke er knyttet til en sag)."""
-    return RunCasePublic(run_id=run_id, sbsys_case_id=access.get_case(run_id))
+    system, case_id = access.get_case(run_id)
+    return RunCasePublic(run_id=run_id, case_system=system, case_id=case_id)
 
 
 @router.put(
-    "/{run_id}/case",
-    response_model=RunCasePublic,
-    summary="Knyt kørslen til en SBSYS-sag",
+    "/{run_id}/case", response_model=RunCasePublic, summary="[Admin] Knyt kørslen til en sag"
 )
 def set_run_case(
     run_id: int, body: RunCaseSet, access: RunAccessServiceDep, admin_key: RequireAdminKey
 ) -> RunCasePublic:
-    """Opret eller erstat kørslens sagskobling."""
     try:
-        case_id = access.set_case(run_id, body.sbsys_case_id)
+        system, case_id = access.set_case(run_id, body.case_system, body.case_id)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return RunCasePublic(run_id=run_id, sbsys_case_id=case_id)
+        raise _bad_request(e) from e
+    return RunCasePublic(run_id=run_id, case_system=system, case_id=case_id)
 
 
 @router.delete(
-    "/{run_id}/case",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Fjern kørslens SBSYS-sag",
+    "/{run_id}/case", status_code=status.HTTP_204_NO_CONTENT, summary="[Admin] Fjern kørslens sag"
 )
 def clear_run_case(run_id: int, access: RunAccessServiceDep, admin_key: RequireAdminKey) -> None:
-    """Slet kørslens sagskobling."""
     access.clear_case(run_id)
 
 
 @router.get(
     "/{run_id}/participants",
     response_model=list[ParticipantPublic],
-    summary="Deltagere på kørslen",
+    summary="[Admin] Deltagere på kørslen",
 )
 def list_participants(
     run_id: int, access: RunAccessServiceDep, admin_key: RequireAdminKey
 ) -> list[ParticipantPublic]:
-    """List alle deltagerrækker på kørslen, også udløbne."""
     return [
         ParticipantPublic.model_validate(row, from_attributes=True)
         for row in access.list_participants(run_id)
@@ -183,32 +154,24 @@ def list_participants(
     "/{run_id}/participants",
     response_model=ParticipantPublic,
     status_code=status.HTTP_201_CREATED,
-    summary="Tilknyt en person til kørslen eller et step",
+    summary="[Admin] Tilknyt en person til kørslen eller et step",
 )
 def add_participant(
-    run_id: int,
-    body: ParticipantCreate,
-    access: RunAccessServiceDep,
-    admin_key: RequireAdminKey,
+    run_id: int, body: ParticipantCreate, access: RunAccessServiceDep, admin_key: RequireAdminKey
 ) -> ParticipantPublic:
-    """Opret en deltagerrække. step_id skal tilhøre kørslens proces."""
     try:
         row = access.add_participant(run_id, body)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise _bad_request(e) from e
     return ParticipantPublic.model_validate(row, from_attributes=True)
 
 
 @router.delete(
     "/{run_id}/participants/{participant_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Fjern en deltager fra kørslen",
+    summary="[Admin] Fjern en deltager fra kørslen",
 )
 def remove_participant(
-    run_id: int,
-    participant_id: int,
-    access: RunAccessServiceDep,
-    admin_key: RequireAdminKey,
+    run_id: int, participant_id: int, access: RunAccessServiceDep, admin_key: RequireAdminKey
 ) -> None:
-    """Slet en deltagerrække."""
     access.remove_participant(run_id, participant_id)

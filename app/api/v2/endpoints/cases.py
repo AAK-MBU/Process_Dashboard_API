@@ -1,0 +1,102 @@
+"""Sager i API v2: sagslisten, sagssiden og start af workflows (kontraktens afsnit 4–5)."""
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi_pagination import Page, Params
+from fastapi_pagination.ext.sqlalchemy import paginate
+
+from app.api.v2.deps import ActionServiceDep, CaseServiceDep, V2RunServiceDep
+from app.api.v2.identity import V2User
+from app.core.pagination import add_pagination_links
+from app.db.database import SessionDep
+from app.integrations.case_system import CaseSystemError
+from app.integrations.spiff import SpiffError
+from app.models.v2 import CasePage, CaseV2, RunWithSteps, StartRunRequest
+from app.services.case_service import CaseAccessDenied, UnknownWorkflow
+
+router = APIRouter()
+
+_NOT_FOUND = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found")
+
+
+@router.get("", response_model=Page[CaseV2], summary="Sager, brugeren har adgang til")
+def list_cases(
+    request: Request,
+    response: Response,
+    session: SessionDep,
+    az_ident: V2User,
+    cases: CaseServiceDep,
+    q: str | None = Query(None, description="Fritekst i sagsnummer, sags-id og enhed"),
+    enhed: str | None = Query(None, description="Kun sager i denne enhed (exact match)"),
+    run_status: str | None = Query(
+        None, description="Kommaliste. Sager med mindst én synlig kørsel i en af statusserne"
+    ),
+    params: Params = Depends(),
+) -> Page[CaseV2]:
+    """Også sager uden kørsler. Nyeste aktivitet først."""
+    try:
+        statement = cases.list_statement(az_ident, q=q, enhed=enhed, run_status=run_status)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    page = paginate(session, statement, params, transformer=cases.rows_to_cases)
+    add_pagination_links(request, response, page)
+    return page
+
+
+@router.put(
+    "/{case_system}/{case_ref}",
+    response_model=CasePage,
+    summary="Åbn sagssiden (opretter sagen første gang)",
+    description=(
+        "Idempotent. Oversætter case_ref til sagens id, henter adgang fra sagssystemet for "
+        "ukendte sager og opretter sagen. 404 uden adgang, 502 hvis sagssystemet fejler."
+    ),
+)
+def open_case(
+    case_system: str,
+    case_ref: str,
+    az_ident: V2User,
+    cases: CaseServiceDep,
+    runs: V2RunServiceDep,
+) -> CasePage:
+    try:
+        case = cases.open_case(case_system, case_ref, az_ident)
+    except CaseAccessDenied as e:
+        raise _NOT_FOUND from e
+    except CaseSystemError as e:
+        raise HTTPException(status_code=502, detail="Case system is unavailable") from e
+    visible = runs.visible_runs_for_case(case.case_system, case.case_id, az_ident)
+    return CasePage(
+        case=cases.get_case_v2(case, az_ident),
+        runs=runs.to_rows(visible, az_ident),
+        workflows=cases.workflows(case.case_system),
+    )
+
+
+@router.post(
+    "/{case_system}/{case_id}/runs",
+    response_model=RunWithSteps,
+    status_code=status.HTTP_201_CREATED,
+    summary="Start et workflow på sagen",
+)
+def start_run(
+    case_system: str,
+    case_id: str,
+    body: StartRunRequest,
+    az_ident: V2User,
+    cases: CaseServiceDep,
+    runs: V2RunServiceDep,
+    actions: ActionServiceDep,
+) -> RunWithSteps:
+    """400 ved ukendt workflowtype, 404 uden adgang, 502 hvis Spiff fejler."""
+    try:
+        run = cases.start_run(case_system, case_id, body.workflow, az_ident, actions.spiff)
+    except CaseAccessDenied as e:
+        raise _NOT_FOUND from e
+    except UnknownWorkflow as e:
+        raise HTTPException(status_code=400, detail=f"Unknown workflow '{body.workflow}'") from e
+    except SpiffError as e:
+        raise HTTPException(status_code=502, detail="Spiff is unavailable") from e
+    loaded = runs.get_visible_run(run.id, az_ident)
+    if loaded is None:  # brugeren kan se sagen; kørslen arver sagsadgangen
+        raise _NOT_FOUND
+    return runs.to_runs_with_steps([loaded], az_ident, actions)[0]

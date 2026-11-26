@@ -1,40 +1,55 @@
-"""Seed demo-data til /api/v2, der viser datastyringen på X-AZ-Ident.
+"""Seed demo-data til /api/v2: sager, adgang, workflowtyper og kørsler.
 
-Scenariet følger tegningen "Adgangsmodel":
+Scenariet følger adgangsmodellen:
 
-- To AF-grupper: AF-gruppe 1 med Skole A og B, AF-gruppe 2 med Skole C og D.
-- To processer, "Godkendelsesflow" og "Sprog-plus". Hver skole har tre kørsler af
-  hver, i alt 24 kørsler. Alle kørsler er knyttet til deres egen SBSYS-sag.
-- Skoleleder 1–4 har SBSYS-adgang til sagerne på egen skole (Skole A–D).
-- AF-medarbejder 1 og 2 har SBSYS-adgang til alle sager i egen AF-gruppe.
-- PUF-medarbejder 1 og 2 har ingen SBSYS-adgang. De ser kun de kørsler, de er tildelt som
-  deltagere, på tværs af AF-grupperne. Én Sprog-plus-kørsel på Skole D har begge PUF-medarbejdere.
-- Hver kørsel har medarbejdere tildelt de steps, de skal udføre (deltagere med
-  ``access=act``): skolelederen og AF-medarbejderen på godkendelses- og tilbudssteps,
-  PUF-medarbejderne på deres tildelte steps.
+- Enheder: Skole A–D og Dagtilbud Øst. AF-gruppe 1 har Skole A og B, AF-gruppe 2 har
+  Skole C, Skole D og Dagtilbud Øst.
+- Processerne "Godkendelsesflow" og "Sprog-plus". Steps, der udføres af en person, har
+  ``meta.spiff_task_spec`` (BPMN-id'et i Spiff) og et ikon. De to workflowtyper
+  ``godkendelsesflow`` og ``sprog-plus`` kan startes på SBSYS-sager.
+- Hver skole har tre kørsler af hver proces, Dagtilbud Øst to Sprog-plus-kørsler. Hver
+  kørsel har sin egen SBSYS-sag (sagsnummer fx ``SBSYS-26-A101``), og enheden står i
+  ``meta.enhed``.
+- Sagsadgang (``case_access``): skolelederen til sager i egen enhed, AF-medarbejderen til
+  alle sager i egen AF-gruppe. PUF-medarbejdere har ingen sagsadgang og ser kun kørsler,
+  de er deltagere på.
+- Sagssystemets testdata (``mock_case_system_case``) har alle sager plus én sag pr. enhed,
+  som API'et endnu ikke kender (``SBSYS-26-A901`` …), og én kendt sag uden kørsler
+  (``SBSYS-26-B801``).
+- En API-nøgle med rollen ``bff`` oprettes og udskrives én gang, eller skrives til
+  filen i ``--bff-key-out`` (mode 600).
 
 Alle navne, CPR-numre, sagsnumre og az-idents er opdigtede. Kør fra repoets rod mod
 databasen i ``.env``/``DATABASE_URL``:
 
-    uv run python scripts/seed_v2_demo.py           # opret demo-data
-    uv run python scripts/seed_v2_demo.py --reset   # slet demo-data og opret det igen
+    uv run python scripts/seed_v2_demo.py                    # opret demo-data
+    uv run python scripts/seed_v2_demo.py --reset            # slet og opret igen
+    uv run python scripts/seed_v2_demo.py --spiff-url http://pov2-mock-spiff:8080
 
-Uden ``--reset`` afbryder scriptet uden ændringer, hvis demo-processerne findes.
-``--reset`` sletter kun processer, der er markeret med ``meta.demo = "v2-adgang"``,
-samt deres steps, kørsler og deltagere og demo-personernes rækker i mock-tabellen.
+Med ``--spiff-url`` (kun mock-Spiff) får kørsler med et ventende step en Spiff-instans,
+der er spolet frem til netop det step, så "Åbn opgave" virker på demo-data.
 """
 
 import argparse
+import importlib.util
+import os
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 from sqlmodel import Session, col, delete, select  # noqa: E402
 
 from app.db.database import create_db_and_tables, engine  # noqa: E402
 from app.models import (  # noqa: E402
+    ApiKey,
+    ApiKeyCreate,
+    Case,
+    CaseAccess,
+    MockCaseSystemCase,
     ParticipantAccess,
     ParticipantCreate,
     Process,
@@ -43,48 +58,110 @@ from app.models import (  # noqa: E402
     ProcessRunParticipant,
     ProcessStep,
     ProcessStepRun,
-    SbsysCaseAccessMock,
     StepRunStatus,
+    WorkflowType,
 )
 from app.models.events import register_events  # noqa: E402
 from app.services.access_service import RunAccessService  # noqa: E402
+from app.services.auth_service import AuthService  # noqa: E402
 from app.services.run_service import ProcessRunService  # noqa: E402
 
-DEMO_MARKER = "v2-adgang"
+DEMO_MARKER = "v2-demo"
+CASE_SYSTEM = "sbsys"
+BFF_KEY_NAME = "pov2-bff (demo)"
 
 GODKENDELSE = "Godkendelsesflow"
 SPROG = "Sprog-plus"
 
-PROCESSES: dict[str, list[str]] = {
+
+def _load_forms():
+    """Mock-Spiffs modeller og svar (``scripts/mock_spiff/forms.py``)."""
+    spec = importlib.util.spec_from_file_location(
+        "mock_spiff_forms", ROOT / "scripts" / "mock_spiff" / "forms.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+FORMS = _load_forms()
+
+
+def _icon(path: str) -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+        f'stroke-linejoin="round"><path d="{path}"/></svg>'
+    )
+
+
+ICON_FORM = _icon(
+    "M9 11h6M9 15h6M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"
+)
+ICON_CHECK = _icon("M20 6 9 17l-5-5")
+ICON_SEND = _icon("M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z")
+ICON_ARCHIVE = _icon("M21 8v13H3V8M1 3h22v5H1zM10 12h4")
+
+
+@dataclass(frozen=True)
+class StepDef:
+    name: str
+    spiff_task_spec: str | None
+    icon: str
+    rerunnable: bool = False
+
+
+PROCESSES: dict[str, list[StepDef]] = {
     GODKENDELSE: [
-        "Anmodning oprettet",
-        "Godkendt af skoleleder",
-        "Godkendt af forvaltningen",
-        "Afgørelse sendt",
-        "Journaliseret",
+        StepDef("Anmodning oprettet", "task_anmodning", ICON_FORM),
+        StepDef("Godkendt af skoleleder", "task_skoleleder", ICON_CHECK),
+        StepDef("Godkendt af forvaltningen", "task_forvaltning", ICON_CHECK),
+        StepDef("Afgørelse sendt", None, ICON_SEND, rerunnable=True),
+        StepDef("Journaliseret", None, ICON_ARCHIVE),
     ],
     SPROG: [
-        "Henvisning modtaget",
-        "Sprogvurdering",
-        "Tilbud oprettet",
-        "Forældre informeret",
+        StepDef("Henvisning modtaget", "task_henvisning", ICON_FORM),
+        StepDef("Sprogvurdering", "task_sprogvurdering", ICON_CHECK),
+        StepDef("Tilbud oprettet", "task_tilbud", ICON_CHECK),
+        StepDef("Forældre informeret", None, ICON_SEND, rerunnable=True),
     ],
 }
 
-AF_GROUPS = {"AF-gruppe 1": ["Skole A", "Skole B"], "AF-gruppe 2": ["Skole C", "Skole D"]}
-
-PERSONAS = {
-    "Skoleleder 1": "AZ90001",
-    "Skoleleder 2": "AZ90002",
-    "Skoleleder 3": "AZ90003",
-    "Skoleleder 4": "AZ90004",
-    "AF-medarbejder 1": "AZ90011",
-    "AF-medarbejder 2": "AZ90012",
-    "PUF-medarbejder 1": "AZ90021",
-    "PUF-medarbejder 2": "AZ90022",
+WORKFLOW_TYPES = {
+    GODKENDELSE: ("godkendelsesflow", "Godkendelsesflow", FORMS.GODKENDELSESFLOW),
+    SPROG: ("sprog-plus", "Sprog-plus", FORMS.SPROG_PLUS),
 }
 
-SCHOOL_LEADER = {
+AF_GROUPS = {
+    "AF-gruppe 1": ["Skole A", "Skole B"],
+    "AF-gruppe 2": ["Skole C", "Skole D", "Dagtilbud Øst"],
+}
+# Bogstav i sagsnummeret og ciffer i sags-id'et pr. enhed.
+UNIT_CODES = {
+    "Skole A": ("A", 1),
+    "Skole B": ("B", 2),
+    "Skole C": ("C", 3),
+    "Skole D": ("D", 4),
+    "Dagtilbud Øst": ("E", 5),
+}
+# Kørsler pr. enhed og proces.
+RUNS_PER_UNIT: dict[str, dict[str, int]] = {
+    unit: {GODKENDELSE: 3, SPROG: 3} for unit in ("Skole A", "Skole B", "Skole C", "Skole D")
+}
+RUNS_PER_UNIT["Dagtilbud Øst"] = {SPROG: 2}
+
+PERSONAS = {
+    "Skoleleder 1": "az90001",
+    "Skoleleder 2": "az90002",
+    "Skoleleder 3": "az90003",
+    "Skoleleder 4": "az90004",
+    "AF-medarbejder 1": "az90011",
+    "AF-medarbejder 2": "az90012",
+    "PUF-medarbejder 1": "az90021",
+    "PUF-medarbejder 2": "az90022",
+}
+
+UNIT_LEADER = {
     "Skole A": "Skoleleder 1",
     "Skole B": "Skoleleder 2",
     "Skole C": "Skoleleder 3",
@@ -92,14 +169,14 @@ SCHOOL_LEADER = {
 }
 AF_STAFF = {"AF-gruppe 1": "AF-medarbejder 1", "AF-gruppe 2": "AF-medarbejder 2"}
 
-# Hvem udfører hvilket step. "skoleleder" og "af" slås op ud fra kørslens skole.
+# Hvem udfører hvilket step. "leder" og "af" slås op ud fra kørslens enhed.
 EXECUTORS: dict[str, dict[str, str]] = {
-    GODKENDELSE: {"Godkendt af skoleleder": "skoleleder", "Godkendt af forvaltningen": "af"},
-    SPROG: {"Sprogvurdering": "af", "Tilbud oprettet": "skoleleder"},
+    GODKENDELSE: {"Godkendt af skoleleder": "leder", "Godkendt af forvaltningen": "af"},
+    SPROG: {"Sprogvurdering": "af", "Tilbud oprettet": "leder"},
 }
 
-# PUF-tildelinger fra tegningen: (skole, proces, nr. 1–3) → [(PUF, step)].
-# En PUF, der tildeles et step, AF-medarbejderen ellers udfører, overtager det.
+# PUF-tildelinger: (enhed, proces, nr.) → [(PUF, step)]. En PUF, der tildeles et step,
+# AF-medarbejderen ellers udfører, overtager det.
 PUF_ASSIGNMENTS: dict[tuple[str, str, int], list[tuple[str, str]]] = {
     ("Skole B", GODKENDELSE, 3): [("PUF-medarbejder 1", "Godkendt af forvaltningen")],
     ("Skole C", GODKENDELSE, 1): [("PUF-medarbejder 1", "Godkendt af forvaltningen")],
@@ -110,21 +187,21 @@ PUF_ASSIGNMENTS: dict[tuple[str, str, int], list[tuple[str, str]]] = {
         ("PUF-medarbejder 1", "Sprogvurdering"),
         ("PUF-medarbejder 2", "Forældre informeret"),
     ],
+    ("Dagtilbud Øst", SPROG, 1): [("PUF-medarbejder 2", "Sprogvurdering")],
 }
 
-# Stepstatus pr. kørsel (nr. 1–3), så overblikket viser kørsler i forskellige faser.
-S, R, F, P = (
+S, AR, F, P = (
     StepRunStatus.SUCCESS,
-    StepRunStatus.RUNNING,
+    StepRunStatus.ACTION_REQUIRED,
     StepRunStatus.FAILED,
     StepRunStatus.PENDING,
 )
 PROGRESS: dict[str, list[list[StepRunStatus]]] = {
-    GODKENDELSE: [[S, R, P, P, P], [S, S, S, F, P], [S, S, S, S, S]],
-    SPROG: [[S, R, P, P], [S, S, S, S], [F, P, P, P]],
+    GODKENDELSE: [[S, AR, P, P, P], [S, S, S, F, P], [S, S, S, S, S]],
+    SPROG: [[S, AR, P, P], [S, S, S, S], [S, S, S, F]],
 }
 
-# Opdigtede elever: (navn, fødselsdato DDMMÅÅ). Løbenummeret 0000 er ikke et gyldigt CPR.
+# Opdigtede børn: (navn, fødselsdato DDMMÅÅ). Løbenummeret 0000 er ikke et gyldigt CPR.
 PUPILS = [
     ("Emma Lund", "120315"), ("Oliver Bak", "030714"), ("Freja Holt", "220917"),
     ("William Kjær", "081114"), ("Ida Vinther", "150218"), ("Noah Bøgh", "270515"),
@@ -134,7 +211,20 @@ PUPILS = [
     ("Elias Vang", "211213"), ("Asta Hede", "140516"), ("Carl Mose", "020917"),
     ("Luna Thy", "250315"), ("Arthur Sand", "180614"), ("Olivia Kirk", "071016"),
     ("Valdemar Ry", "291115"), ("Ellen Kold", "130217"), ("August Ege", "040814"),
+    ("Sofie Lyng", "160320"), ("Johan Mark", "280221"),
 ]  # fmt: skip
+
+
+def unit_group(unit: str) -> str:
+    return next(group for group, units in AF_GROUPS.items() if unit in units)
+
+
+def case_access_for_unit(unit: str) -> list[str]:
+    """az-idents med sagsadgang til sager i enheden: lederen og AF-gruppens medarbejder."""
+    people = [AF_STAFF[unit_group(unit)]]
+    if unit in UNIT_LEADER:
+        people.insert(0, UNIT_LEADER[unit])
+    return [PERSONAS[p] for p in people]
 
 
 @dataclass
@@ -142,64 +232,90 @@ class PlannedRun:
     """En kørsel i scenariet, før den oprettes."""
 
     case_id: str
-    school: str
+    case_number: str
+    unit: str
     af_group: str
     process: str
+    number: int
     pupil: str
     birth: str
     progress: list[StepRunStatus]
-    assignments: list[tuple[str, str]]  # (step, testbruger), der udfører steppet
+    assignments: list[tuple[str, str]]  # (step, persona), der udfører steppet
 
 
-@dataclass
-class DemoRun:
-    """En oprettet demo-kørsel."""
-
-    run_id: int
+@dataclass(frozen=True)
+class PlannedCase:
     case_id: str
-    school: str
-    process: str
-    pupil: str
+    case_number: str
+    unit: str
+    known: bool  # findes i ``case`` efter seedet
+
+
+def _step_assignments(
+    process_name: str, people: dict[str, str | None], pufs: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    executors = {
+        step: people[role]
+        for step, role in EXECUTORS[process_name].items()
+        if people.get(role) is not None
+    }
+    for _, step in pufs:
+        if executors.get(step) == people["af"]:
+            del executors[step]
+    return list(executors.items()) + [(step, puf) for puf, step in pufs]
 
 
 def plan() -> list[PlannedRun]:
-    """Scenariets 24 kørsler med sag, elev, stepstatus og hvem der udfører hvilke steps."""
+    """Scenariets kørsler med sag, barn, stepstatus og hvem der udfører hvilke steps."""
     planned = []
     pupils = iter(PUPILS)
-    for group, schools in AF_GROUPS.items():
-        for school in schools:
-            people = {"skoleleder": SCHOOL_LEADER[school], "af": AF_STAFF[group]}
-            for process_no, process_name in enumerate(PROCESSES, 1):
-                for n in range(1, 4):
-                    name, birth = next(pupils)
-                    pufs = PUF_ASSIGNMENTS.get((school, process_name, n), [])
-                    planned.append(
-                        PlannedRun(
-                            case_id=f"SBSYS-26-{school[-1]}{process_no}{n:02d}",
-                            school=school,
-                            af_group=group,
-                            process=process_name,
-                            pupil=name,
-                            birth=birth,
-                            progress=PROGRESS[process_name][n - 1],
-                            assignments=_step_assignments(process_name, people, pufs),
-                        )
+    for unit, per_process in RUNS_PER_UNIT.items():
+        group = unit_group(unit)
+        letter, digit = UNIT_CODES[unit]
+        people = {"leder": UNIT_LEADER.get(unit), "af": AF_STAFF[group]}
+        for process_no, process_name in enumerate(PROCESSES, 1):
+            for n in range(1, per_process.get(process_name, 0) + 1):
+                name, birth = next(pupils)
+                pufs = PUF_ASSIGNMENTS.get((unit, process_name, n), [])
+                planned.append(
+                    PlannedRun(
+                        case_id=f"26{digit}{process_no}{n:02d}",
+                        case_number=f"SBSYS-26-{letter}{process_no}{n:02d}",
+                        unit=unit,
+                        af_group=group,
+                        process=process_name,
+                        number=n,
+                        pupil=name,
+                        birth=birth,
+                        progress=PROGRESS[process_name][n - 1],
+                        assignments=_step_assignments(process_name, people, pufs),
                     )
+                )
     return planned
 
 
-def expected_visibility() -> dict[str, list[str]]:
-    """Facit: de sager, hver testbruger skal kunne se, udledt af rollerne i scenariet.
+def extra_cases() -> list[PlannedCase]:
+    """Sager uden kørsler: én kendt (B801) og én ukendt pr. enhed (x901)."""
+    cases = [PlannedCase("262801", "SBSYS-26-B801", "Skole B", known=True)]
+    for unit, (letter, digit) in UNIT_CODES.items():
+        cases.append(PlannedCase(f"26{digit}901", f"SBSYS-26-{letter}901", unit, known=False))
+    return cases
 
-    Skoleledere ser egen skole, AF-medarbejdere egen AF-gruppe (begge via SBSYS), og
-    alle ser de kørsler, hvor de er tildelt et step. Bruger ikke API'ets adgangstjek.
+
+def expected_visibility() -> dict[str, list[str]]:
+    """Facit: sagsnumrene på de kørsler, hver testbruger skal kunne se.
+
+    Udledt af rollerne (leder: egen enhed, AF: egen gruppe, alle: tildelte steps) uden
+    API'ets adgangstjek.
     """
     result: dict[str, list[str]] = {persona: [] for persona in PERSONAS}
     for run in plan():
-        seen = {SCHOOL_LEADER[run.school], AF_STAFF[run.af_group]}
+        seen = {AF_STAFF[run.af_group]}
+        if run.unit in UNIT_LEADER:
+            seen.add(UNIT_LEADER[run.unit])
         seen |= {persona for _, persona in run.assignments}
         for persona in seen:
-            result[persona].append(run.case_id)
+            result[persona].append(run.case_number)
     return {persona: sorted(cases) for persona, cases in result.items()}
 
 
@@ -209,8 +325,12 @@ def find_demo_processes(db: Session) -> list[Process]:
     return [p for p in rows if (p.meta or {}).get("demo") == DEMO_MARKER]
 
 
+def _demo_case_ids() -> list[str]:
+    return [r.case_id for r in plan()] + [c.case_id for c in extra_cases()]
+
+
 def reset(db: Session) -> None:
-    """Slet demo-processerne med alt, der hænger på dem, og demo-personernes SBSYS-adgang."""
+    """Slet demo-processerne med alt, der hænger på dem, og demo-sagerne."""
     process_ids = [p.id for p in find_demo_processes(db)]
     if process_ids:
         run_ids = list(
@@ -222,28 +342,45 @@ def reset(db: Session) -> None:
             )
             db.exec(delete(ProcessStepRun).where(col(ProcessStepRun.run_id).in_(run_ids)))
             db.exec(delete(ProcessRun).where(col(ProcessRun.id).in_(run_ids)))
+        db.exec(delete(WorkflowType).where(col(WorkflowType.process_id).in_(process_ids)))
         db.exec(delete(ProcessStep).where(col(ProcessStep.process_id).in_(process_ids)))
         db.exec(delete(Process).where(col(Process.id).in_(process_ids)))
-    db.exec(
-        delete(SbsysCaseAccessMock).where(
-            col(SbsysCaseAccessMock.az_ident).in_(list(PERSONAS.values()))
+    case_ids = _demo_case_ids()
+    for model in (CaseAccess, Case, MockCaseSystemCase):
+        db.exec(
+            delete(model).where(model.case_system == CASE_SYSTEM, col(model.case_id).in_(case_ids))
         )
-    )
     db.commit()
-    print(f"Slettet {len(process_ids)} demo-processer og demo-personernes SBSYS-adgang.")
+    print(f"Slettet {len(process_ids)} demo-processer og demo-sagerne.")
 
 
 def _create_process(db: Session, name: str) -> dict[str, ProcessStep]:
-    """Opret processen med steps og returnér steps efter navn."""
-    process = Process(name=name, meta={"demo": DEMO_MARKER})
+    process = Process(name=name, meta={"demo": DEMO_MARKER}, retention_months=60)
     db.add(process)
     db.commit()
     db.refresh(process)
-    steps = [
-        ProcessStep(index=i, name=step, process_id=process.id)
-        for i, step in enumerate(PROCESSES[name])
-    ]
+    steps = []
+    for i, definition in enumerate(PROCESSES[name]):
+        meta = {"icon": definition.icon}
+        if definition.spiff_task_spec:
+            meta["spiff_task_spec"] = definition.spiff_task_spec
+        steps.append(
+            ProcessStep(
+                index=i,
+                name=definition.name,
+                process_id=process.id,
+                is_rerunnable=definition.rerunnable,
+                rerun_config={"max_retries": 3} if definition.rerunnable else {},
+                meta=meta,
+            )
+        )
     db.add_all(steps)
+    key, label, model = WORKFLOW_TYPES[name]
+    db.add(
+        WorkflowType(
+            key=key, label=label, case_system=CASE_SYSTEM, process_id=process.id, spiff_model=model
+        )
+    )
     db.commit()
     for step in steps:
         db.refresh(step)
@@ -258,26 +395,39 @@ def _set_progress(db: Session, run: ProcessRun, statuses: list[StepRunStatus]) -
         step_run.status = status
         if status == StepRunStatus.FAILED:
             step_run.failure = {"message": "Demo: SBSYS svarede ikke"}
+            step_run.rerun_config = {**(step_run.rerun_config or {}), "workitem_id": 9000 + run.id}
         db.add(step_run)
     db.commit()
 
 
-def _step_assignments(
-    process_name: str, people: dict[str, str], pufs: list[tuple[str, str]]
-) -> list[tuple[str, str]]:
-    """(step, testbruger) for de medarbejdere, der skal udføre steps på kørslen."""
-    executors = {step: people[role] for step, role in EXECUTORS[process_name].items()}
-    for _, step in pufs:
-        if executors.get(step) == people["af"]:
-            del executors[step]
-    return list(executors.items()) + [(step, puf) for puf, step in pufs]
+def _spiff_instance(spiff, item: PlannedRun) -> str | None:
+    """Start en mock-Spiff-instans og spol den frem til kørslens ventende step."""
+    if spiff is None or StepRunStatus.ACTION_REQUIRED not in item.progress:
+        return None
+    _, _, model = WORKFLOW_TYPES[item.process]
+    waiting = PROCESSES[item.process][item.progress.index(StepRunStatus.ACTION_REQUIRED)]
+    instance_id = spiff.start_instance(
+        model,
+        {
+            "case_system": CASE_SYSTEM,
+            "case_id": item.case_id,
+            "case_number": item.case_number,
+            "enhed": item.unit,
+        },
+    )
+    for _ in range(len(PROCESSES[item.process])):
+        ready = spiff.list_ready_tasks(model, instance_id)
+        if not ready or ready[0].task_spec == waiting.spiff_task_spec:
+            break
+        spiff.put_task(instance_id, ready[0].guid, FORMS.SAMPLE_ANSWERS[ready[0].task_spec])
+    return instance_id
 
 
-def seed(db: Session) -> list[DemoRun]:
-    """Opret demo-processerne, kørslerne, SBSYS-adgangen og deltagerne.
+def seed(db: Session, spiff=None) -> list[PlannedRun]:
+    """Opret processer, workflowtyper, sager, adgang, kørsler og deltagere.
 
     Returns:
-        De oprettede kørsler, eller en tom liste, hvis demo-processerne findes i forvejen
+        De planlagte kørsler, eller en tom liste, hvis demo-processerne findes i forvejen
     """
     if find_demo_processes(db):
         print("Demo-processerne findes allerede. Intet ændret (brug --reset for at genskabe).")
@@ -286,9 +436,37 @@ def seed(db: Session) -> list[DemoRun]:
     steps_by_process = {name: _create_process(db, name) for name in PROCESSES}
     runs = ProcessRunService(db)
     access = RunAccessService(db)
-    created: list[DemoRun] = []
+    planned = plan()
 
-    for item in plan():
+    # Sagssystemets testdata: alle sager med adgang efter enhed.
+    all_cases = [PlannedCase(r.case_id, r.case_number, r.unit, True) for r in planned]
+    all_cases += extra_cases()
+    for item in all_cases:
+        db.add(
+            MockCaseSystemCase(
+                case_system=CASE_SYSTEM,
+                case_id=item.case_id,
+                case_number=item.case_number,
+                enhed=item.unit,
+                title=f"Sag i {item.unit}",
+                access=case_access_for_unit(item.unit),
+            )
+        )
+        if item.known:
+            db.add(
+                Case(
+                    case_system=CASE_SYSTEM,
+                    case_id=item.case_id,
+                    case_number=item.case_number,
+                    enhed=item.unit,
+                    created_by="seed_v2_demo",
+                )
+            )
+            for az in case_access_for_unit(item.unit):
+                db.add(CaseAccess(case_system=CASE_SYSTEM, case_id=item.case_id, az_ident=az))
+    db.commit()
+
+    for item in planned:
         steps = steps_by_process[item.process]
         run = runs.create_run_with_steps(
             ProcessRunCreate(
@@ -298,17 +476,19 @@ def seed(db: Session) -> list[DemoRun]:
                 meta={
                     "cpr": f"{item.birth}-0000",
                     "name": item.pupil,
-                    "skole": item.school,
+                    "enhed": item.unit,
                     "af_gruppe": item.af_group,
+                    "case_number": item.case_number,
+                    "workflow": WORKFLOW_TYPES[item.process][0],
                 },
             )
         )
-        # SBSYS-adgang: skolelederen på egen skole og AF-medarbejderen i egen AF-gruppe.
-        access.set_case(run.id, item.case_id)
-        access.add_mock_access(PERSONAS[SCHOOL_LEADER[item.school]], item.case_id)
-        access.add_mock_access(PERSONAS[AF_STAFF[item.af_group]], item.case_id)
+        run.case_system = CASE_SYSTEM
+        run.case_id = item.case_id
+        run.spiff_instance_id = _spiff_instance(spiff, item)
+        db.add(run)
+        db.commit()
         _set_progress(db, run, item.progress)
-
         for step, persona in item.assignments:
             access.add_participant(
                 run.id,
@@ -319,52 +499,91 @@ def seed(db: Session) -> list[DemoRun]:
                     created_by="seed_v2_demo",
                 ),
             )
-        created.append(DemoRun(run.id, item.case_id, item.school, item.process, item.pupil))
-    return created
+    return planned
 
 
-def visible_cases(db: Session, created: list[DemoRun]) -> dict[str, list[str]]:
-    """Sagsnumrene på de demo-kørsler, hver testbruger kan se."""
+def visible_cases(db: Session) -> dict[str, list[str]]:
+    """Sagsnumrene på de kørsler, hver testbruger kan se ifølge API'ets adgangstjek."""
     access = RunAccessService(db)
-    by_id = {run.run_id: run for run in created}
+    process_ids = [p.id for p in find_demo_processes(db)]
     result = {}
     for persona, az in PERSONAS.items():
-        visible = db.exec(
-            select(ProcessRun.id)
-            .where(col(ProcessRun.id).in_(list(by_id)), access.accessible_clause(az))
+        rows = db.exec(
+            select(ProcessRun)
+            .where(col(ProcessRun.process_id).in_(process_ids), access.accessible_clause(az))
             .order_by(ProcessRun.id)
         ).all()
-        result[persona] = [by_id[run_id].case_id for run_id in visible]
+        result[persona] = sorted((run.meta or {}).get("case_number") for run in rows)
     return result
 
 
-def report(db: Session, created: list[DemoRun]) -> None:
-    """Udskriv hvem der ser hvad, og et eksempel på et kald."""
-    print(f"Oprettet {len(created)} kørsler i {' og '.join(PROCESSES)}.\n")
-    print(f"{'Testbruger':<18} {'X-AZ-Ident':<10} {'Antal':>5}  Synlige sager")
-    for persona, cases in visible_cases(db, created).items():
-        shown = ", ".join(cases) if len(cases) <= 6 else f"{cases[0]} … {cases[-1]}"
-        print(f"{persona:<18} {PERSONAS[persona]:<10} {len(cases):>5}  {shown}")
-    print(
-        '\nPrøv fx: curl -H "X-API-Key: $KEY" -H "X-AZ-Ident: AZ90021" '
-        '"http://localhost:8000/api/v2/runs/overview"'
+def ensure_bff_key(db: Session, key_out: str | None, force: bool) -> str | None:
+    """Opret en nøgle med rollen ``bff``, når seedet oprettede data, eller filen mangler.
+
+    Returns:
+        Den nye nøgle, eller None hvis ingen blev oprettet
+    """
+    if not force and (not key_out or os.path.exists(key_out)):
+        return None
+    created = AuthService(db).create_api_key(
+        ApiKeyCreate(name=BFF_KEY_NAME, role="bff", description="Demo-nøgle til BFF'en")
     )
+    if key_out:
+        fd = os.open(key_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(created.key + "\n")
+        os.chmod(key_out, 0o600)
+        print(f"BFF-nøgle (rolle bff) skrevet til {key_out}")
+    else:
+        print(f"BFF-nøgle (rolle bff), vises kun nu: {created.key}")
+    # Deaktivér ældre demo-nøgler, så kun den nye virker.
+    for old in db.exec(select(ApiKey).where(ApiKey.name == BFF_KEY_NAME)).all():
+        if old.id != created.id and old.is_active:
+            old.is_active = False
+            db.add(old)
+    db.commit()
+    return created.key
+
+
+def _spiff_client(url: str | None):
+    if not url:
+        return None
+    from app.integrations.spiff import SpiffClient, SpiffError
+
+    client = SpiffClient(url)
+    for _ in range(30):
+        try:
+            client._json(client._request("GET", "/health"))
+            return client
+        except SpiffError:
+            time.sleep(1)
+    print(f"Mock-Spiff svarer ikke på {url}; kørslerne får ingen Spiff-instans.")
+    return None
+
+
+def report(db: Session, planned: list[PlannedRun]) -> None:
+    print(f"Oprettet {len(planned)} kørsler i {' og '.join(PROCESSES)}.\n")
+    print(f"{'Testbruger':<18} {'az-ident':<9} {'Antal':>5}  Synlige sager")
+    for persona, cases in visible_cases(db).items():
+        shown = ", ".join(cases) if len(cases) <= 5 else f"{cases[0]} … {cases[-1]}"
+        print(f"{persona:<18} {PERSONAS[persona]:<9} {len(cases):>5}  {shown}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Seed demo-data til /api/v2.")
-    parser.add_argument(
-        "--reset", action="store_true", help="slet demo-data, før det oprettes igen"
-    )
+    parser.add_argument("--reset", action="store_true", help="slet demo-data og opret igen")
+    parser.add_argument("--bff-key-out", help="skriv den nye bff-nøgle til denne fil (mode 600)")
+    parser.add_argument("--spiff-url", help="mock-Spiff, som demo-kørslerne får instanser i")
     args = parser.parse_args()
     create_db_and_tables()
     register_events()
     with Session(engine) as db:
         if args.reset:
             reset(db)
-        created = seed(db)
-        if created:
-            report(db, created)
+        planned = seed(db, _spiff_client(args.spiff_url))
+        if planned:
+            report(db, planned)
+        ensure_bff_key(db, args.bff_key_out, force=bool(planned))
 
 
 if __name__ == "__main__":

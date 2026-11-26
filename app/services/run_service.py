@@ -3,18 +3,20 @@
 import re
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, literal_column, or_, text
+from sqlalchemy import case, func, literal_column, or_, text
+from sqlalchemy import select as sa_select
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from app.core.exceptions import ProcessNotFoundError, RunNotFoundError
+from app.db.database import dialect_name
 from app.models import (
     Process,
     ProcessRun,
     ProcessRunCreate,
     ProcessStepRun,
 )
-from app.models.enums import ProcessRunStatus
+from app.models.enums import ProcessRunStatus, StepRunStatus
 
 # Plain columns a run list may be sorted by. ``process_name``, ``duration`` and
 # ``meta.<field>`` are handled separately in ``_apply_sorting``.
@@ -24,7 +26,8 @@ SORTABLE_RUN_COLUMNS = frozenset(
         "process_id",
         "entity_id",
         "entity_name",
-        "sbsys_case_id",
+        "case_system",
+        "case_id",
         "status",
         "started_at",
         "finished_at",
@@ -46,6 +49,70 @@ _META_SEGMENT = re.compile(r"^[\w\- ]{1,128}$")
 # JSON_VALUE rejects TEXT outright ("Argument data type text is invalid"), so
 # every JSON function must read it through this cast.
 META_JSON = "CAST(process_run.meta AS NVARCHAR(MAX))"
+
+# step:<step_id>.<field> in order_by sorts runs by one step's step run.
+_STEP_SORT = re.compile(r"^step:(\d+)\.(status|started_at|finished_at)$")
+
+
+def meta_json_value(path: str, dialect: str | None = None) -> str:
+    """SQL for one value in ``process_run.meta`` at a path from ``json_path``.
+
+    SQL Server uses ``JSON_VALUE`` over the NVARCHAR cast; SQLite (tests) ``json_extract``.
+    """
+    if (dialect or dialect_name()) == "sqlite":
+        return f"json_extract(process_run.meta, '{path}')"
+    return f"JSON_VALUE({META_JSON}, '{path}')"
+
+
+def meta_search_sql(dialect: str | None = None) -> str:
+    """SQL for "some top-level string/number/boolean in ``meta`` is LIKE :q_like"."""
+    if (dialect or dialect_name()) == "sqlite":
+        return (
+            "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(process_run.meta) "
+            "THEN process_run.meta END) AS meta_kv "
+            "WHERE meta_kv.type IN ('text', 'integer', 'real', 'true', 'false') "
+            "AND meta_kv.value LIKE :q_like ESCAPE '\\')"
+        )
+    return (
+        "EXISTS (SELECT 1 FROM OPENJSON("
+        f"CASE WHEN ISJSON({META_JSON}) = 1 THEN {META_JSON} END) AS meta_kv "
+        "WHERE meta_kv.[type] IN (1, 2, 3) AND meta_kv.[value] LIKE :q_like ESCAPE '\\')"
+    )
+
+
+def parse_process_ids(value: str | int | None) -> list[int] | None:
+    """Parse ``3`` or ``1,2`` into process ids.
+
+    Raises:
+        ValueError: On anything that is not a comma list of integers
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, int):
+        return [value]
+    ids = []
+    for raw in str(value).split(","):
+        raw = raw.strip()
+        if not raw:
+            continue
+        if not raw.isdigit():
+            raise ValueError(f"Invalid process_id: '{value}'. Use an id or a comma list of ids")
+        ids.append(int(raw))
+    return ids or None
+
+
+def parse_step_statuses(value: str) -> list[StepRunStatus]:
+    """Parse ``action_required`` or ``failed,running`` (v2 or v1 names) into step statuses.
+
+    Raises:
+        ValueError: On an unknown status
+    """
+    from app.models.v2 import parse_step_status
+
+    statuses = [parse_step_status(raw) for raw in value.split(",") if raw.strip()]
+    if not statuses:
+        raise ValueError("step_status cannot be empty")
+    return statuses
 
 
 def json_path(field: str) -> str:
@@ -320,7 +387,11 @@ class ProcessRunService:
         is_neutralized: bool | None = None,
         created_after: str | None = None,
         created_before: str | None = None,
-        sbsys_case_id: str | None = None,
+        case_system: str | None = None,
+        case_id: str | None = None,
+        process_ids: list[int] | None = None,
+        step_status: str | None = None,
+        sort: bool = True,
     ):
         """
         Build a filtered and sorted SQLModel statement for process runs.
@@ -333,7 +404,11 @@ class ProcessRunService:
             q: Free text, matched against entity_id, entity_name and the run's
                 top-level metadata values
             is_neutralized: If set, only runs with this neutralization state
-            sbsys_case_id: If set, only runs linked to this SBSYS case id (exact match)
+            case_system, case_id: If set, only runs linked to this case (exact match)
+            process_ids: If set, only runs of one of these processes
+            step_status: Comma list; only runs with at least one step run in one of
+                these statuses (v2 names such as ``action_required`` or v1 names)
+            sort: If False, no ORDER BY is added (counts and facets)
 
         Returns:
             SQLModel Select statement with all filters and sorting applied
@@ -359,14 +434,36 @@ class ProcessRunService:
             statement, started_after, started_before, finished_after, finished_before
         )
         statement = self._apply_created_filters(statement, created_after, created_before)
-        if sbsys_case_id:
-            statement = statement.where(ProcessRun.sbsys_case_id == sbsys_case_id.strip())
+        if case_system:
+            statement = statement.where(ProcessRun.case_system == case_system.strip())
+        if case_id:
+            statement = statement.where(ProcessRun.case_id == case_id.strip())
+        if process_ids:
+            statement = statement.where(ProcessRun.process_id.in_(process_ids))
+        statement = self._apply_step_status_filter(statement, step_status)
         statement = self._apply_metadata_filters(statement, meta_filter)
         statement = self._apply_failed_at_filter(statement, failed_at)
         statement = self._apply_search(statement, q)
-        statement = self._apply_sorting(statement, order_by, sort_direction)
+        if sort:
+            statement = self._apply_sorting(statement, order_by, sort_direction)
 
         return statement
+
+    def _apply_step_status_filter(self, statement, step_status: str | None):
+        """Runs with at least one (not deleted) step run in one of the given statuses."""
+        if not step_status:
+            return statement
+        statuses = parse_step_statuses(step_status)
+        has_step = (
+            select(ProcessStepRun.id)
+            .where(
+                ProcessStepRun.run_id == ProcessRun.id,
+                ProcessStepRun.status.in_(statuses),
+                ProcessStepRun.deleted_at.is_(None),
+            )
+            .exists()
+        )
+        return statement.where(has_step)
 
     def _apply_basic_filters(
         self,
@@ -475,7 +572,7 @@ class ProcessRunService:
             sql_params = {}
             for value_idx, value in enumerate(values):
                 param_name = f"meta_{field_idx}_{value_idx}"
-                conditions.append(f"JSON_VALUE({META_JSON}, '{path}') = :{param_name}")
+                conditions.append(f"{meta_json_value(path)} = :{param_name}")
                 sql_params[param_name] = value
             clause = conditions[0] if len(conditions) == 1 else f"({' OR '.join(conditions)})"
             statement = statement.where(text(clause).bindparams(**sql_params))
@@ -523,11 +620,7 @@ class ProcessRunService:
         if not q or not q.strip():
             return statement
         like = f"%{_escape_like(q.strip())}%"
-        meta_match = text(
-            "EXISTS (SELECT 1 FROM OPENJSON("
-            f"CASE WHEN ISJSON({META_JSON}) = 1 THEN {META_JSON} END) AS meta_kv "
-            "WHERE meta_kv.[type] IN (1, 2, 3) AND meta_kv.[value] LIKE :q_like ESCAPE '\\')"
-        ).bindparams(q_like=like)
+        meta_match = text(meta_search_sql()).bindparams(q_like=like)
         return statement.where(
             or_(
                 ProcessRun.entity_id.ilike(like, escape="\\"),
@@ -543,20 +636,30 @@ class ProcessRunService:
             ValueError: If order_by is not a sortable field
         """
         descending = sort_direction.lower() == "desc"
-        if order_by.startswith("meta."):
+        step_sort = _STEP_SORT.match(order_by)
+        if step_sort:
+            statement = self._apply_step_sorting(
+                statement, int(step_sort.group(1)), step_sort.group(2), descending
+            )
+        elif order_by.startswith("meta."):
             # Sort by JSON field
             path = json_path(order_by[len("meta.") :])
             direction = "DESC" if descending else "ASC"
-            statement = statement.order_by(text(f"JSON_VALUE({META_JSON}, '{path}') {direction}"))
+            statement = statement.order_by(text(f"{meta_json_value(path)} {direction}"))
         elif order_by == "process_name":
             statement = statement.outerjoin(Process, Process.id == ProcessRun.process_id)
             statement = statement.order_by(
                 Process.name.desc() if descending else Process.name.asc()
             )
         elif order_by == "duration":
-            duration = func.datediff(
-                literal_column("second"), ProcessRun.started_at, ProcessRun.finished_at
-            )
+            if dialect_name() == "sqlite":
+                duration = func.julianday(ProcessRun.finished_at) - func.julianday(
+                    ProcessRun.started_at
+                )
+            else:
+                duration = func.datediff(
+                    literal_column("second"), ProcessRun.started_at, ProcessRun.finished_at
+                )
             statement = statement.order_by(duration.desc() if descending else duration.asc())
         elif order_by in SORTABLE_RUN_COLUMNS:
             column = getattr(ProcessRun, order_by)
@@ -564,12 +667,47 @@ class ProcessRunService:
         else:
             allowed = ", ".join(sorted(SORTABLE_RUN_COLUMNS | {"process_name", "duration"}))
             raise ValueError(
-                f"Invalid order_by: '{order_by}'. Use one of {allowed}, or meta.<field>"
+                f"Invalid order_by: '{order_by}'. Use one of {allowed}, meta.<field> or "
+                "step:<step_id>.status|started_at|finished_at"
             )
         if order_by == "id":
             # SQL Server rejects a column listed twice in ORDER BY.
             return statement
         return statement.order_by(ProcessRun.id.desc() if descending else ProcessRun.id.asc())
+
+    def _apply_step_sorting(self, statement, step_id: int, field: str, descending: bool):
+        """Sort by the run's step run for ``step_id``: its status rank or a timestamp.
+
+        Status ranks follow ``STEP_STATUS_SORT_ORDER``. Runs without that step run, or
+        whose step run has no timestamp, always come last (SQL Server has no NULLS LAST,
+        so an explicit "is null" key goes first).
+        """
+        from app.models.v2 import STEP_STATUS_SORT_ORDER
+
+        if field == "status":
+            value = case(
+                {status: rank for rank, status in enumerate(STEP_STATUS_SORT_ORDER)},
+                value=ProcessStepRun.status,
+                else_=len(STEP_STATUS_SORT_ORDER),
+            )
+        else:
+            value = getattr(ProcessStepRun, field)
+        step_value = (
+            sa_select(value)
+            .where(
+                ProcessStepRun.run_id == ProcessRun.id,
+                ProcessStepRun.step_id == step_id,
+                ProcessStepRun.deleted_at.is_(None),
+            )
+            .order_by(ProcessStepRun.id.desc())
+            .limit(1)
+            .correlate(ProcessRun)
+            .scalar_subquery()
+        )
+        missing_last = case((step_value.is_(None), 1), else_=0)
+        return statement.order_by(
+            missing_last.asc(), step_value.desc() if descending else step_value.asc()
+        )
 
     def get_metadata_filter_options(
         self, process_id: int, session: Session
