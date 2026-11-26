@@ -1,0 +1,46 @@
+{
+  "id": "ext-09-numeric-range-required",
+  "description": "numeric-range som obligatorisk felt kræver både min og max.",
+  "extensions": true,
+  "today": "2026-11-01",
+  "schema": {
+    "type": "object",
+    "required": [
+      "egenbetaling"
+    ],
+    "properties": {
+      "egenbetaling": {
+        "type": "object",
+        "properties": {
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          }
+        }
+      }
+    }
+  },
+  "uiSchema": {
+    "egenbetaling": {
+      "ui:field": "numeric-range"
+    }
+  },
+  "formData": {
+    "egenbetaling": {
+      "min": 100
+    }
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "egenbetaling": [
+        {
+          "keyword": "custom",
+          "message": "must have valid Minimum and Maximum"
+        }
+      ]
+    }
+  }
+}

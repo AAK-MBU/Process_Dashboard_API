@@ -1,0 +1,33 @@
+{
+  "id": "std-22-null-field",
+  "description": "Visningsfelt (type: null). null er gyldigt, \"\" er ikke.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "frist": {
+        "type": "null",
+        "title": "Frist",
+        "description": "Afgøres senest 15. nov."
+      },
+      "info": {
+        "type": "null"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "frist": null,
+    "info": ""
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "info": [
+        {
+          "keyword": "type",
+          "message": "must be null"
+        }
+      ]
+    }
+  }
+}

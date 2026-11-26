@@ -278,6 +278,7 @@ class CaseService:
                     "enhed": case.enhed,
                     "started_by": az_ident,
                 },
+                message_name=workflow.spiff_message_name,
             )
         except Exception:
             self.db.rollback()

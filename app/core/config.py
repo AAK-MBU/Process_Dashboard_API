@@ -77,9 +77,11 @@ class Settings(BaseSettings):
     ACTION_REF_SECRET: str | None = Field(default=None)
     ACTION_REF_TTL_SECONDS: int = Field(default=1800)
 
-    # Spiff Arena. Either a static bearer token, or client credentials for a token URL.
+    # Spiff Arena: a static bearer token, a service account API key, or client credentials.
     SPIFF_URL: str | None = Field(default=None)
     SPIFF_TOKEN: str | None = Field(default=None)
+    # A Spiff service account's API key, sent as the SpiffWorkflow-Api-Key header.
+    SPIFF_API_KEY: str | None = Field(default=None)
     SPIFF_CLIENT_ID: str | None = Field(default=None)
     SPIFF_CLIENT_SECRET: str | None = Field(default=None)
     SPIFF_TOKEN_URL: str | None = Field(default=None)

@@ -1,0 +1,33 @@
+{
+  "id": "std-23-file-data-url",
+  "description": "Fil som data-url (format: data-url), sådan som RJSF's FileWidget sender den.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "bilag": {
+        "type": "string",
+        "format": "data-url"
+      },
+      "forkert": {
+        "type": "string",
+        "format": "data-url"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "bilag": "data:application/pdf;name=plan.pdf;base64,JVBERi0xLjQK",
+    "forkert": "plan.pdf"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "forkert": [
+        {
+          "keyword": "format",
+          "message": "must match format \"data-url\""
+        }
+      ]
+    }
+  }
+}

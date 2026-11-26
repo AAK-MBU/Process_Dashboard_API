@@ -131,6 +131,11 @@ WORKFLOW_TYPES = {
     GODKENDELSE: ("godkendelsesflow", "Godkendelsesflow", FORMS.GODKENDELSESFLOW),
     SPROG: ("sprog-plus", "Sprog-plus", FORMS.SPROG_PLUS),
 }
+# Beskeden, der starter Spiff-modellen med sagsdata (message start event).
+START_MESSAGES = {
+    GODKENDELSE: FORMS.START_GODKENDELSESFLOW,
+    SPROG: FORMS.START_SPROG_PLUS,
+}
 
 AF_GROUPS = {
     "AF-gruppe 1": ["Skole A", "Skole B"],
@@ -378,7 +383,12 @@ def _create_process(db: Session, name: str) -> dict[str, ProcessStep]:
     key, label, model = WORKFLOW_TYPES[name]
     db.add(
         WorkflowType(
-            key=key, label=label, case_system=CASE_SYSTEM, process_id=process.id, spiff_model=model
+            key=key,
+            label=label,
+            case_system=CASE_SYSTEM,
+            process_id=process.id,
+            spiff_model=model,
+            spiff_message_name=START_MESSAGES[name],
         )
     )
     db.commit()
@@ -414,6 +424,7 @@ def _spiff_instance(spiff, item: PlannedRun) -> str | None:
             "case_number": item.case_number,
             "enhed": item.unit,
         },
+        message_name=START_MESSAGES[item.process],
     )
     for _ in range(len(PROCESSES[item.process])):
         ready = spiff.list_ready_tasks(model, instance_id)
@@ -423,6 +434,22 @@ def _spiff_instance(spiff, item: PlannedRun) -> str | None:
     return instance_id
 
 
+def backfill_start_messages(db: Session) -> None:
+    """Sæt startbeskeden på demo-workflowtyper fra før feltet fandtes."""
+    keys = {key: START_MESSAGES[name] for name, (key, _, _) in WORKFLOW_TYPES.items()}
+    changed = False
+    for workflow in db.exec(
+        select(WorkflowType).where(col(WorkflowType.key).in_(list(keys)))
+    ).all():
+        if not workflow.spiff_message_name:
+            workflow.spiff_message_name = keys[workflow.key]
+            db.add(workflow)
+            changed = True
+    if changed:
+        db.commit()
+        print("Startbeskeder sat på demo-workflowtyperne.")
+
+
 def seed(db: Session, spiff=None) -> list[PlannedRun]:
     """Opret processer, workflowtyper, sager, adgang, kørsler og deltagere.
 
@@ -430,6 +457,7 @@ def seed(db: Session, spiff=None) -> list[PlannedRun]:
         De planlagte kørsler, eller en tom liste, hvis demo-processerne findes i forvejen
     """
     if find_demo_processes(db):
+        backfill_start_messages(db)
         print("Demo-processerne findes allerede. Intet ændret (brug --reset for at genskabe).")
         return []
 

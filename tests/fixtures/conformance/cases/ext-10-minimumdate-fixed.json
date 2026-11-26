@@ -1,0 +1,24 @@
+{
+  "id": "ext-10-minimumdate-fixed",
+  "description": "Spiff: en fast dato i minimumDate/maximumDate ignoreres. Kun \"today\" og \"field:\" virker. Brug formatMinimum/formatMaximum (std-27).",
+  "extensions": true,
+  "today": "2026-11-01",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "slut": {
+        "type": "string",
+        "format": "date",
+        "maximumDate": "2028-12-31"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "slut": "2029-03-01"
+  },
+  "expected": {
+    "valid": true,
+    "errors": {}
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "id": "ext-02-checkbox-radio-exempt",
+  "description": "Spiff: reglen gælder ikke, når feltet er radioknapper (ja/nej). false er et gyldigt svar.",
+  "extensions": true,
+  "today": "2026-11-01",
+  "schema": {
+    "type": "object",
+    "required": [
+      "samtykke"
+    ],
+    "properties": {
+      "samtykke": {
+        "type": "boolean"
+      }
+    }
+  },
+  "uiSchema": {
+    "samtykke": {
+      "ui:widget": "radio"
+    }
+  },
+  "formData": {
+    "samtykke": false
+  },
+  "expected": {
+    "valid": true,
+    "errors": {}
+  }
+}

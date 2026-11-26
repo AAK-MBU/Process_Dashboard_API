@@ -1,0 +1,33 @@
+{
+  "id": "std-15-datetime-format",
+  "description": "format: date-time. RJSF sender ISO 8601 med tidszone.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "moede": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "forkert": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "moede": "2026-11-10T09:00:00.000Z",
+    "forkert": "10-11-2026 09:00"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "forkert": [
+        {
+          "keyword": "format",
+          "message": "must match format \"date-time\""
+        }
+      ]
+    }
+  }
+}

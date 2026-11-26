@@ -1,0 +1,28 @@
+{
+  "id": "std-04-email-format",
+  "description": "format: email.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "email": {
+        "type": "string",
+        "format": "email"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "email": "ikke-en-mail"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "email": [
+        {
+          "keyword": "format",
+          "message": "must match format \"email\""
+        }
+      ]
+    }
+  }
+}

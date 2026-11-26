@@ -1,0 +1,103 @@
+{
+  "id": "std-26-valid-full",
+  "description": "En gyldig formular med de fleste elementer. Ingen fejl.",
+  "schema": {
+    "type": "object",
+    "required": [
+      "initialer",
+      "afgoerelse",
+      "partshoering"
+    ],
+    "properties": {
+      "frist": {
+        "type": "null",
+        "description": "Afgøres senest 15. nov."
+      },
+      "initialer": {
+        "type": "string",
+        "pattern": "^[A-ZÆØÅ]{2,4}$"
+      },
+      "email": {
+        "type": "string",
+        "format": "email"
+      },
+      "afgoerelse": {
+        "type": "string",
+        "oneOf": [
+          {
+            "const": "bevilget",
+            "title": "Bevilget"
+          },
+          {
+            "const": "afslag",
+            "title": "Afslag"
+          }
+        ]
+      },
+      "antal": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "beloeb": {
+        "type": "number",
+        "minimum": 0
+      },
+      "underret": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "foraeldre",
+            "skole"
+          ]
+        }
+      },
+      "partshoering": {
+        "type": "boolean",
+        "enum": [
+          true
+        ]
+      },
+      "start": {
+        "type": "string",
+        "format": "date"
+      },
+      "moede": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "tid": {
+        "type": "string",
+        "format": "time"
+      }
+    }
+  },
+  "uiSchema": {
+    "afgoerelse": {
+      "ui:widget": "radio"
+    },
+    "underret": {
+      "ui:widget": "checkboxes"
+    }
+  },
+  "formData": {
+    "frist": null,
+    "initialer": "ABC",
+    "email": "a@b.dk",
+    "afgoerelse": "bevilget",
+    "antal": 12,
+    "beloeb": 12500.5,
+    "underret": [
+      "skole"
+    ],
+    "partshoering": true,
+    "start": "2026-11-02",
+    "moede": "2026-11-10T09:00:00.000Z",
+    "tid": "14:30:00"
+  },
+  "expected": {
+    "valid": true,
+    "errors": {}
+  }
+}

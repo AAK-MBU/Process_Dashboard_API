@@ -1,0 +1,32 @@
+{
+  "id": "beh-03-defaults",
+  "description": "default udfyldes, når formularen åbnes. Eksisterende værdier bevares.",
+  "operation": "defaults",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "antal": {
+        "type": "integer",
+        "default": 1
+      },
+      "klinik": {
+        "type": "string",
+        "default": "tk-viby"
+      },
+      "tilmeldt": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "formData": {
+    "klinik": "tk-tilst"
+  },
+  "expected": {
+    "formData": {
+      "antal": 1,
+      "klinik": "tk-tilst",
+      "tilmeldt": false
+    }
+  }
+}

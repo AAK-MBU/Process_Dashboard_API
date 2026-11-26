@@ -24,6 +24,7 @@ dependencies = [
     "fastapi-pagination>=0.14.3",
     "httpx>=0.24.0",
     "alembic>=1.13",
+    "jsonschema>=4.20",
 ]
 
 [project.optional-dependencies]

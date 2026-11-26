@@ -1,0 +1,27 @@
+{
+  "id": "std-08-number-as-text",
+  "description": "Et tal sendt som dansk tekst er en typefejl. Frontend skal sende tallet 12500.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "beloeb": {
+        "type": "number"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "beloeb": "12.500"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "beloeb": [
+        {
+          "keyword": "type",
+          "message": "must be number"
+        }
+      ]
+    }
+  }
+}

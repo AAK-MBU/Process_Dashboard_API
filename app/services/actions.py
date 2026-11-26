@@ -9,9 +9,20 @@ på tasken). Regler for ``action_element``:
   sekundær, forventer ``close``).
 - ellers et element med titel og beskrivelse uden handlinger, eller ``null``.
 
-**Midlertidig statussynkronisering:** Når en task sendes, sætter API'et selv steppet til
-fuldført og næste step med en ``spiff_task_spec`` til ``action_required``. Hvordan status
-skal gå fra Spiff til API'et, er ikke besluttet; indtil da er dette den eneste kobling.
+Afsendelse af en task:
+
+1. Formulardata valideres i API'et (``app/validation/forms.py``) mod det skema, Spiff gav,
+   da tasken blev åbnet (``form_cache``; hentes igen fra Spiff, hvis det mangler). Er data
+   ugyldige, vises formularen igen med ``extraErrors``, og Spiff kaldes ikke.
+2. Gyldige data sendes til Spiff. Afviser Spiff dem alligevel
+   (``task_data_validation_error``), vises Spiffs tekst øverst i formularen, og der logges
+   en advarsel, fordi de to valideringer er uenige.
+3. Fejler procesinstansen (fejlsvar fra Spiff eller status ``error`` bagefter), markeres
+   steppet som fejlet med Spiffs fejltekst.
+
+**Midlertidig statussynkronisering:** Ellers sætter API'et selv steppet til fuldført og
+næste step med en ``spiff_task_spec`` til ``action_required``. Hvordan status skal gå fra
+Spiff til API'et, er ikke besluttet; indtil da er dette den eneste kobling.
 """
 
 import logging
@@ -22,7 +33,13 @@ import anyio.from_thread
 from sqlmodel import Session, select
 
 from app.core.action_ref import ActionKind, ActionRef, sign_action_ref
-from app.integrations.spiff import SpiffClient, SpiffError, SpiffTask, SpiffValidationError
+from app.integrations.spiff import (
+    SpiffClient,
+    SpiffError,
+    SpiffTask,
+    SpiffTaskError,
+    SpiffValidationError,
+)
 from app.models import ProcessRun, ProcessStepRun, StepRunStatus, WorkflowType
 from app.models.v2 import (
     Action,
@@ -32,8 +49,10 @@ from app.models.v2 import (
     CloseResponse,
     ViewResponse,
 )
+from app.services import form_cache
 from app.services.rerun_service import StepRerunError, rerun_step_run
 from app.services.v2_runs import live_steps, step_meta
+from app.validation.forms import to_error_schema, validate_form
 
 logger = logging.getLogger(__name__)
 
@@ -206,13 +225,14 @@ class ActionService:
         self,
         run: ProcessRun,
         step_run: ProcessStepRun,
-        task: SpiffTask,
+        task_guid: str,
+        form: form_cache.CachedForm,
         form_data: dict[str, Any],
         az_ident: str,
         extra_errors: dict[str, Any] | None = None,
     ) -> ViewResponse:
         submit_ref = sign_action_ref(
-            ActionRef(run.id, step_run.id, ActionKind.SUBMIT_TASK, az_ident, task.guid)
+            ActionRef(run.id, step_run.id, ActionKind.SUBMIT_TASK, az_ident, task_guid)
         )
         subtitle_parts = [
             run.process.name if run.process else None,
@@ -220,21 +240,28 @@ class ActionService:
         ]
         return ViewResponse(
             view=ActionView(
-                title=task.title or (step_run.step.name if step_run.step else "Opgave"),
+                title=form.title or (step_run.step.name if step_run.step else "Opgave"),
                 subtitle=" · ".join(p for p in subtitle_parts if p) or None,
-                schema=task.form_schema,
-                uiSchema=task.form_ui_schema,
+                schema=form.schema,
+                uiSchema=form.ui_schema,
                 formData=form_data,
                 extraErrors=extra_errors,
                 actions=[Action(ref=submit_ref, label="Send", style="primary", expects="close")],
             )
         )
 
+    def _fetch_form(self, run: ProcessRun, step_run: ProcessStepRun, task_guid: str):
+        """Hent tasken fra Spiff og gem dens skema på serveren."""
+        task: SpiffTask = self.spiff.get_task(run.spiff_instance_id, task_guid)
+        form = form_cache.CachedForm(task.title, task.form_schema, task.form_ui_schema)
+        form_cache.put(run.id, step_run.id, task_guid, form)
+        return task, form
+
     def _open_task(self, run: ProcessRun, step_run: ProcessStepRun, ref: ActionRef) -> ViewResponse:
         self._require_open(run, step_run)
-        task = self.spiff.get_task(run.spiff_instance_id, ref.task_guid)
+        task, form = self._fetch_form(run, step_run, ref.task_guid)
         form_data = filter_form_data(task.form_schema, task.data)
-        return self._view(run, step_run, task, form_data, ref.sub)
+        return self._view(run, step_run, ref.task_guid, form, form_data, ref.sub)
 
     def _submit_task(
         self,
@@ -244,13 +271,61 @@ class ActionService:
         form_data: dict[str, Any],
     ) -> ViewResponse | CloseResponse:
         self._require_open(run, step_run)
+        form = form_cache.get(run.id, step_run.id, ref.task_guid)
+        if form is None:
+            _, form = self._fetch_form(run, step_run, ref.task_guid)
+        errors = validate_form(form.schema, form.ui_schema, form_data, extensions=True)
+        if errors:
+            return self._view(
+                run, step_run, ref.task_guid, form, form_data, ref.sub, to_error_schema(errors)
+            )
         try:
             self.spiff.put_task(run.spiff_instance_id, ref.task_guid, form_data)
         except SpiffValidationError as e:
-            task = self.spiff.get_task(run.spiff_instance_id, ref.task_guid)
-            return self._view(run, step_run, task, form_data, ref.sub, error_schema(e.errors))
+            logger.warning(
+                "Validators disagree: Spiff rejected task data the API accepted "
+                "(run %s, step run %s): %s",
+                run.id,
+                step_run.id,
+                e.message,
+            )
+            return self._view(
+                run, step_run, ref.task_guid, form, form_data, ref.sub, error_schema(e.errors)
+            )
+        except SpiffTaskError as e:
+            if self._instance_status(run) == "error":
+                self._mark_failed(run, step_run, e.message, ref.sub)
+                return CloseResponse(
+                    message=f"Opgaven blev sendt, men workflowet fejlede: {e.message}"
+                )
+            raise
+        if self._instance_status(run) == "error":
+            message = "Workflowet fejlede i Spiff efter afsendelsen."
+            self._mark_failed(run, step_run, message, ref.sub)
+            return CloseResponse(message=f"Opgaven blev sendt, men workflowet fejlede: {message}")
         self.advance_after_task(run, step_run, ref.sub)
         return CloseResponse(message="Opgaven er sendt.")
+
+    def _instance_status(self, run: ProcessRun) -> str | None:
+        """Procesinstansens status, eller None hvis den ikke kan læses."""
+        model = self.spiff_model_for(run)
+        if not model or not run.spiff_instance_id:
+            return None
+        try:
+            return self.spiff.instance_status(model, run.spiff_instance_id)
+        except SpiffError as e:
+            logger.warning("Could not read Spiff instance status for run %s: %s", run.id, e)
+            return None
+
+    def _mark_failed(
+        self, run: ProcessRun, step_run: ProcessStepRun, message: str, az_ident: str
+    ) -> None:
+        """Steppet fejlede, fordi procesinstansen i Spiff fejlede."""
+        step_run.status = StepRunStatus.FAILED
+        step_run.failure = {"error": "spiff_instance_error", "message": message}
+        step_run.last_modified_by = az_ident
+        self.db.add(step_run)
+        self.db.commit()
 
     def advance_after_task(self, run: ProcessRun, step_run: ProcessStepRun, az_ident: str) -> None:
         """Midlertidig statussynkronisering: steppet er fuldført, og næste step med en

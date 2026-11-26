@@ -1,0 +1,28 @@
+{
+  "id": "std-02-pattern",
+  "description": "Tekst, der ikke matcher pattern.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "initialer": {
+        "type": "string",
+        "pattern": "^[A-ZÆØÅ]{2,4}$"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "initialer": "abc"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "initialer": [
+        {
+          "keyword": "pattern",
+          "message": "must match pattern \"^[A-ZÆØÅ]{2,4}$\""
+        }
+      ]
+    }
+  }
+}

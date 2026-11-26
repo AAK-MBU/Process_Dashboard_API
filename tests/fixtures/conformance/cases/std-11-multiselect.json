@@ -1,0 +1,40 @@
+{
+  "id": "std-11-multiselect",
+  "description": "Flere valg: minItems og uniqueItems.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "underret": {
+        "type": "array",
+        "uniqueItems": true,
+        "minItems": 1,
+        "items": {
+          "type": "string",
+          "enum": [
+            "foraeldre",
+            "skole"
+          ]
+        }
+      }
+    }
+  },
+  "uiSchema": {
+    "underret": {
+      "ui:widget": "checkboxes"
+    }
+  },
+  "formData": {
+    "underret": []
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "underret": [
+        {
+          "keyword": "minItems",
+          "message": "must NOT have fewer than 1 items"
+        }
+      ]
+    }
+  }
+}

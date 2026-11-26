@@ -4,6 +4,18 @@ Modellerne og formularerne står i ``forms.py``. Hver instans gennemløber model
 tasks i rækkefølge; den første ufuldførte task er READY. Tilstanden ligger i hukommelsen
 og gemmes i ``MOCK_SPIFF_STATE_FILE``, hvis den er sat.
 
+Opfører sig som spiffworkflow-backend:
+
+- ``POST /v1.0/messages/{besked}`` starter modellen med body'en som data og svarer
+  ``200 {"task_data", "process_instance"}``. ``create``/``run`` ignorerer body'en.
+- ``PUT /v1.0/tasks/...`` validerer IKKE data, medmindre
+  ``SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA=true``; så svares 400
+  med ``task_data_validation_error`` og én engelsk tekst (første fejl), som Spiff gør.
+- Er ``MOCK_SPIFF_API_KEY`` sat, kræves ``SpiffWorkflow-Api-Key`` med den værdi eller en
+  ``Authorization: Bearer``-header.
+- Testkrog: ``POST /mock/process-instances/{id}/fail-next-submit`` får næste afsendelse
+  til at fejle instansen (status ``error``), som når en scripttask fejler i Spiff.
+
     uvicorn app:app --port 8080        # fra scripts/mock_spiff
 """
 
@@ -15,13 +27,13 @@ import uuid
 from datetime import date
 from typing import Any
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 try:  # som pakke (tests) eller som script (Docker)
-    from .forms import MODELS
+    from .forms import MESSAGES, MODELS
 except ImportError:  # pragma: no cover
-    from forms import MODELS
+    from forms import MESSAGES, MODELS
 
 app = FastAPI(title="Mock Spiff Arena")
 
@@ -52,6 +64,46 @@ def reset() -> None:
     with _lock:
         _state["next_id"] = 1
         _state["instances"] = {}
+
+
+def _validate_enabled() -> bool:
+    flag = os.environ.get("SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA", "")
+    return flag.lower() in ("1", "true", "yes")
+
+
+@app.middleware("http")
+async def _auth(request: Request, call_next):
+    expected = os.environ.get("MOCK_SPIFF_API_KEY")
+    if expected and request.url.path.startswith("/v1.0/"):
+        api_key = request.headers.get("SpiffWorkflow-Api-Key")
+        bearer = request.headers.get("Authorization", "").startswith("Bearer ")
+        if not bearer and api_key != expected:
+            return JSONResponse(
+                status_code=401,
+                content={"error_code": "not_authenticated", "message": "No valid credentials"},
+            )
+    return await call_next(request)
+
+
+def _new_instance(model: str, data: dict) -> str:
+    instance_id = str(_state["next_id"])
+    _state["next_id"] += 1
+    _state["instances"][instance_id] = {
+        "model": model,
+        "position": 0,
+        "data": dict(data),
+        "status": "not_started",
+        "fail_next": False,
+    }
+    return instance_id
+
+
+def _instance_json(instance_id: str, inst: dict) -> dict:
+    return {
+        "id": int(instance_id),
+        "process_model_identifier": inst["model"],
+        "status": inst["status"],
+    }
 
 
 def _model(modified: str) -> tuple[str, list[dict]]:
@@ -102,40 +154,32 @@ def _find_task(instance_id: str, task_guid: str) -> tuple[dict, int]:
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def validate(schema: dict, data: dict) -> dict[str, list[str]]:
-    """En lille JSON Schema-validering: required, enum, type, date, min/max(Length)."""
-    errors: dict[str, list[str]] = {}
+def first_error(schema: dict, data: dict) -> tuple[str, str] | None:
+    """(tekst, sti) for den første fejl, som Spiffs jsonschema-validering melder den."""
     props = schema.get("properties", {})
     for field in schema.get("required", []):
-        value = data.get(field)
-        if value is None or (isinstance(value, str) and not value.strip()):
-            errors.setdefault(field, []).append("Feltet skal udfyldes.")
+        if field not in data:
+            return f"'{field}' is a required property", ""
     for field, value in data.items():
         rules = props.get(field)
-        if rules is None or value is None or value == "":
+        if rules is None:
             continue
         kind = rules.get("type")
-        if kind == "string" and not isinstance(value, str):
-            errors.setdefault(field, []).append("Skal være tekst.")
-        elif kind == "boolean" and not isinstance(value, bool):
-            errors.setdefault(field, []).append("Skal være ja eller nej.")
-        elif kind == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
-            errors.setdefault(field, []).append("Skal være et heltal.")
+        types = {"string": str, "boolean": bool, "object": dict, "array": list}
+        if kind in types and not isinstance(value, types[kind]):
+            return f"{value!r} is not of type '{kind}'", field
+        if kind == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
+            return f"{value!r} is not of type 'integer'", field
         if "enum" in rules and value not in rules["enum"]:
-            errors.setdefault(field, []).append("Vælg en af de mulige værdier.")
+            return f"{value!r} is not one of {rules['enum']!r}", field
         if rules.get("format") == "date" and isinstance(value, str):
             try:
                 if not _DATE.match(value):
                     raise ValueError
                 date.fromisoformat(value)
             except ValueError:
-                errors.setdefault(field, []).append("Skal være en dato (ÅÅÅÅ-MM-DD).")
-        if isinstance(value, int) and not isinstance(value, bool):
-            if "minimum" in rules and value < rules["minimum"]:
-                errors.setdefault(field, []).append(f"Mindst {rules['minimum']}.")
-            if "maximum" in rules and value > rules["maximum"]:
-                errors.setdefault(field, []).append(f"Højst {rules['maximum']}.")
-    return errors
+                return f"{value!r} is not a 'date'", field
+    return None
 
 
 @app.get("/health")
@@ -147,27 +191,49 @@ def health() -> dict:
 def create_instance(modified_model: str) -> dict:
     model, _ = _model(modified_model)
     with _lock:
-        instance_id = str(_state["next_id"])
-        _state["next_id"] += 1
-        _state["instances"][instance_id] = {
-            "model": model,
-            "position": 0,
-            "data": {},
-            "status": "not_started",
-        }
+        instance_id = _new_instance(model, {})
         _save()
-    return {"id": int(instance_id), "process_model_identifier": model, "status": "not_started"}
+    return _instance_json(instance_id, _state["instances"][instance_id])
 
 
 @app.post("/v1.0/process-instances/{modified_model}/{instance_id}/run")
-def run_instance(modified_model: str, instance_id: str, data: dict | None = Body(None)) -> dict:
+def run_instance(modified_model: str, instance_id: str) -> dict:
+    """Som Spiff: body'en ignoreres."""
     _model(modified_model)
     with _lock:
         inst = _instance(instance_id)
-        inst["data"].update(data or {})
+        if inst["status"] == "not_started":
+            inst["status"] = "user_input_required"
+        _save()
+    return _instance_json(instance_id, inst)
+
+
+@app.post("/v1.0/messages/{modified_message_name}")
+def message_send(modified_message_name: str, body: dict = Body(default_factory=dict)):
+    """Start modellen, hvis message start event har beskeden, med body'en som data."""
+    message = modified_message_name.replace(":", "/")
+    model = MESSAGES.get(message)
+    if model is None:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error_code": "message_not_accepted",
+                "message": f"No process model is waiting for message '{message}'",
+            },
+        )
+    with _lock:
+        instance_id = _new_instance(model, body)
+        inst = _state["instances"][instance_id]
         inst["status"] = "user_input_required"
         _save()
-    return {"id": int(instance_id), "status": inst["status"]}
+    return {"task_data": inst["data"], "process_instance": _instance_json(instance_id, inst)}
+
+
+@app.get("/v1.0/process-instances/{modified_model}/{instance_id}")
+def instance_show(modified_model: str, instance_id: str) -> dict:
+    _model(modified_model)
+    inst = _instance(instance_id)
+    return _instance_json(instance_id, inst)
 
 
 @app.get("/v1.0/process-instances/{modified_model}/{instance_id}/task-info")
@@ -187,25 +253,54 @@ def get_task(instance_id: str, task_guid: str) -> dict:
 def put_task(instance_id: str, task_guid: str, data: dict = Body(default_factory=dict)):
     with _lock:
         inst, index = _find_task(instance_id, task_guid)
-        if index != inst["position"]:
-            return JSONResponse(
-                status_code=409,
-                content={"error_code": "task_not_ready", "message": "Tasken er ikke klar."},
-            )
-        spec = MODELS[inst["model"]][index]
-        errors = validate(spec["schema"], data)
-        if errors:
+        if inst["status"] in ("error", "complete", "terminated") or index != inst["position"]:
             return JSONResponse(
                 status_code=400,
                 content={
-                    "error_code": "validation_error",
-                    "message": "Formularen indeholder fejl.",
-                    "errors": errors,
+                    "error_code": "invalid_state",
+                    "message": "The task is not ready to be completed.",
                 },
             )
+        spec = MODELS[inst["model"]][index]
+        if _validate_enabled():
+            error = first_error(spec["schema"], data)
+            if error:
+                message = f"Task data validation failed: {error[0]}"
+                if error[1]:
+                    message += f" at path: {error[1]}"
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "error_code": "task_data_validation_error",
+                        "message": message,
+                        "status_code": 400,
+                    },
+                )
         inst["data"].update(data)
+        if inst.get("fail_next"):
+            inst["fail_next"] = False
+            inst["status"] = "error"
+            _save()
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error_code": "task_error",
+                    "message": "Error evaluating script task 'send_brev': SBSYS svarede ikke",
+                },
+            )
         inst["position"] += 1
         if inst["position"] >= len(MODELS[inst["model"]]):
             inst["status"] = "complete"
+            _save()
+            return {"ok": True, "process_instance_id": int(instance_id)}
         _save()
-    return {"ok": True, "process_instance_id": int(instance_id), "status": inst["status"]}
+        return _task_json(instance_id, inst, inst["position"], full=True)
+
+
+@app.post("/mock/process-instances/{instance_id}/fail-next-submit")
+def fail_next_submit(instance_id: str) -> dict:
+    """Testkrog: næste afsendelse fejler instansen."""
+    with _lock:
+        _instance(instance_id)["fail_next"] = True
+        _save()
+    return {"ok": True}

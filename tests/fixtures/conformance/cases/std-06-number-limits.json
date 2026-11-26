@@ -1,0 +1,40 @@
+{
+  "id": "std-06-number-limits",
+  "description": "minimum og maximum på tal.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "antal": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 24
+      },
+      "beloeb": {
+        "type": "number",
+        "minimum": 0
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "antal": 30,
+    "beloeb": -1
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "antal": [
+        {
+          "keyword": "maximum",
+          "message": "must be <= 24"
+        }
+      ],
+      "beloeb": [
+        {
+          "keyword": "minimum",
+          "message": "must be >= 0"
+        }
+      ]
+    }
+  }
+}

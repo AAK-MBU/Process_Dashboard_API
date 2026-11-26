@@ -1,0 +1,56 @@
+{
+  "id": "beh-02-omit-hidden-group",
+  "description": "Når en betinget gruppe er skjult, sendes dens værdier ikke.",
+  "operation": "omitExtraData",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "afgoerelse": {
+        "type": "string",
+        "enum": [
+          "bevilget",
+          "afslag"
+        ]
+      }
+    },
+    "dependencies": {
+      "afgoerelse": {
+        "oneOf": [
+          {
+            "properties": {
+              "afgoerelse": {
+                "const": "bevilget"
+              },
+              "vaerge": {
+                "type": "object",
+                "properties": {
+                  "navn": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "afgoerelse": {
+                "const": "afslag"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "formData": {
+    "afgoerelse": "afslag",
+    "vaerge": {
+      "navn": "Hans"
+    }
+  },
+  "expected": {
+    "formData": {
+      "afgoerelse": "afslag"
+    }
+  }
+}

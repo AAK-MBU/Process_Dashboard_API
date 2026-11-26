@@ -1,0 +1,23 @@
+{
+  "id": "std-13-checkbox-plain-false",
+  "description": "Obligatorisk boolean UDEN enum: [true]. I standard RJSF er false gyldigt. Se ext-01 for Spiffs regel.",
+  "schema": {
+    "type": "object",
+    "required": [
+      "partshoering"
+    ],
+    "properties": {
+      "partshoering": {
+        "type": "boolean"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "partshoering": false
+  },
+  "expected": {
+    "valid": true,
+    "errors": {}
+  }
+}

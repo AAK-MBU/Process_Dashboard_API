@@ -56,7 +56,7 @@ def test_submit_invalid_returns_view_with_errors(client, user, session, started)
     view = client.post(
         EXECUTE, json={"ref": _action(started, 0)["ref"], "formData": {}}, headers=user("az90001")
     ).json()["view"]
-    form = {"anmodningstype": "Skoleskift", "begrundelse": "  ", "oensket_startdato": "1/2"}
+    form = {"anmodningstype": "Skoleskift", "begrundelse": "", "oensket_startdato": "1/2"}
     response = client.post(
         EXECUTE, json={"ref": view["actions"][0]["ref"], "formData": form}, headers=user("az90001")
     )

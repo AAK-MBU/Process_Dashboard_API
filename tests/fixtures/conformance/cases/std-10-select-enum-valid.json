@@ -1,0 +1,24 @@
+{
+  "id": "std-10-select-enum-valid",
+  "description": "enum med gyldig værdi.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "klinik": {
+        "type": "string",
+        "enum": [
+          "tk-viby",
+          "tk-tilst"
+        ]
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "klinik": "tk-viby"
+  },
+  "expected": {
+    "valid": true,
+    "errors": {}
+  }
+}

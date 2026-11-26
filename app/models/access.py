@@ -98,6 +98,11 @@ class WorkflowType(SQLModel, table=True):
     case_system: str = Field(max_length=50, index=True)
     process_id: int = Field(foreign_key="process.id")
     spiff_model: str = Field(max_length=255, description="Spiff-procesmodellens id")
+    spiff_message_name: str | None = Field(
+        default=None,
+        max_length=255,
+        description="Besked, der starter modellen med data (message start event)",
+    )
 
 
 class MockCaseSystemCase(SQLModel, table=True):
@@ -211,6 +216,7 @@ class WorkflowTypeCreate(SQLModel):
     case_system: str = Field(min_length=1, max_length=50)
     process_id: int
     spiff_model: str = Field(min_length=1, max_length=255)
+    spiff_message_name: str | None = Field(default=None, max_length=255)
 
 
 def json_list(value: Any) -> list[str]:

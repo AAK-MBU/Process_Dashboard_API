@@ -1,12 +1,21 @@
 """Klient til Spiff Arena (procesmotoren bag workflows i API v2).
 
-Stierne ligger samlet i ``SpiffPaths`` og følger Spiff Arenas REST API (``/v1.0``), så
-vidt det kendes. **De skal verificeres mod en rigtig Spiff-installation**; den lokale
-mock (``scripts/mock_spiff``) implementerer præcis det, klienten kalder.
+Stierne ligger samlet i ``SpiffPaths`` og er tjekket mod ``api.yml`` i
+spiffworkflow-backend (``ghcr.io/sartography/spiffworkflow-backend:main-latest``). Den
+lokale mock (``scripts/mock_spiff``) implementerer præcis det, klienten kalder.
 
-Godkendelse: enten et statisk bearer-token (``SPIFF_TOKEN``) eller client credentials
-(``SPIFF_CLIENT_ID``/``SPIFF_CLIENT_SECRET``) mod ``SPIFF_TOKEN_URL``. Uden nogen af dem
-sendes kaldene uden ``Authorization``.
+En instans startes med data via en beskedstart (``POST /v1.0/messages/{besked}``; hele
+body'en sendes til modellens message start event). ``create`` + ``run`` bruges kun, når
+workflowtypen ikke har et beskednavn, for Spiff ignorerer body'en i de to kald.
+
+Spiff validerer ikke task-data ved ``PUT``, medmindre
+``SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA=true``; så svarer den 400
+med ``error_code`` ``task_data_validation_error`` og én engelsk tekst. API'et validerer
+derfor selv (``app/validation/forms.py``) før ``PUT``.
+
+Godkendelse, i prioriteret rækkefølge: et statisk bearer-token (``SPIFF_TOKEN``), en
+servicekontos API-nøgle (``SPIFF_API_KEY``, sendes som ``SpiffWorkflow-Api-Key``) eller
+client credentials (``SPIFF_CLIENT_ID``/``SPIFF_CLIENT_SECRET``) mod ``SPIFF_TOKEN_URL``.
 """
 
 import time
@@ -41,17 +50,38 @@ class SpiffPaths:
     def instance_tasks(cls, model: str, instance_id: str) -> str:
         return f"/v1.0/process-instances/{cls.modified(model)}/{instance_id}/task-info"
 
+    @classmethod
+    def instance(cls, model: str, instance_id: str) -> str:
+        return f"/v1.0/process-instances/{cls.modified(model)}/{instance_id}"
+
     @staticmethod
     def task(instance_id: str, task_guid: str) -> str:
         return f"/v1.0/tasks/{instance_id}/{task_guid}"
+
+    @classmethod
+    def message(cls, message_name: str) -> str:
+        return f"/v1.0/messages/{cls.modified(message_name)}"
 
 
 class SpiffError(Exception):
     """Spiff svarede ikke, eller svarede med en uventet fejl."""
 
 
+class SpiffTaskError(SpiffError):
+    """Spiff afviste afsendelsen af en task med en fejl (fx fordi procesinstansen fejlede)."""
+
+    def __init__(self, status_code: int, error_code: str | None, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.message = message
+
+
 class SpiffValidationError(Exception):
-    """Spiff afviste task-data. ``errors`` er felt → fejltekster (``""`` = hele formularen)."""
+    """Spiff afviste task-data (``task_data_validation_error``).
+
+    ``errors`` er felt → fejltekster; Spiffs ene tekst ligger på roden (``""``).
+    """
 
     def __init__(self, message: str, errors: dict[str, list[str]]):
         super().__init__(message)
@@ -94,26 +124,17 @@ def _task_from_json(raw: dict[str, Any]) -> SpiffTask:
     )
 
 
-def _validation_errors(body: Any) -> SpiffValidationError:
-    """Lav Spiffs fejlsvar om til felt → fejltekster."""
-    message = "Spiff rejected the task data"
-    errors: dict[str, list[str]] = {}
+def _error_body(response: httpx.Response) -> tuple[str | None, str]:
+    """(error_code, message) fra et fejlsvar fra Spiff."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
     if isinstance(body, dict):
-        message = str(body.get("message") or message)
-        raw = body.get("errors")
-        if isinstance(raw, dict):
-            for key, value in raw.items():
-                errors[str(key)] = (
-                    [str(v) for v in value] if isinstance(value, list) else [str(value)]
-                )
-        elif isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, dict):
-                    key = str(item.get("field") or item.get("property") or "")
-                    errors.setdefault(key, []).append(str(item.get("message") or message))
-    if not errors:
-        errors[""] = [message]
-    return SpiffValidationError(message, errors)
+        return body.get("error_code"), str(
+            body.get("message") or f"Spiff answered {response.status_code}"
+        )
+    return None, f"Spiff answered {response.status_code}"
 
 
 class SpiffClient:
@@ -124,6 +145,7 @@ class SpiffClient:
         base_url: str | None = None,
         *,
         token: str | None = None,
+        api_key: str | None = None,
         client_id: str | None = None,
         client_secret: str | None = None,
         token_url: str | None = None,
@@ -132,6 +154,7 @@ class SpiffClient:
     ):
         self.base_url = (base_url or "").rstrip("/")
         self._static_token = token
+        self._api_key = api_key
         self._client_id = client_id
         self._client_secret = client_secret
         self._token_url = token_url
@@ -143,6 +166,7 @@ class SpiffClient:
         return cls(
             settings.SPIFF_URL,
             token=settings.SPIFF_TOKEN,
+            api_key=settings.SPIFF_API_KEY,
             client_id=settings.SPIFF_CLIENT_ID,
             client_secret=settings.SPIFF_CLIENT_SECRET,
             token_url=settings.SPIFF_TOKEN_URL,
@@ -154,6 +178,8 @@ class SpiffClient:
     def _auth_headers(self) -> dict[str, str]:
         if self._static_token:
             return {"Authorization": f"Bearer {self._static_token}"}
+        if self._api_key:
+            return {"SpiffWorkflow-Api-Key": self._api_key}
         if self._client_id and self._client_secret and self._token_url:
             if not self._token or self._token[1] <= time.time():
                 try:
@@ -195,14 +221,36 @@ class SpiffClient:
 
     # --- Operationer -------------------------------------------------------------
 
-    def start_instance(self, model: str, data: dict[str, Any]) -> str:
-        """Opret og kør en procesinstans af ``model``. Returnerer instansens id."""
+    def start_instance(
+        self, model: str, data: dict[str, Any], message_name: str | None = None
+    ) -> str:
+        """Start en procesinstans med ``data``. Returnerer instansens id.
+
+        Med ``message_name`` sendes data som besked til modellens message start event
+        (``200 {"task_data", "process_instance": {"id", ...}}``). Uden beskednavn oprettes og
+        køres instansen; Spiff ignorerer da data.
+        """
+        if message_name:
+            response = self._request("POST", SpiffPaths.message(message_name), json=data)
+            if response.status_code == 202:
+                raise SpiffError("Spiff buffered the start message without starting an instance")
+            body = self._json(response)
+            instance = body.get("process_instance") if isinstance(body, dict) else None
+            instance_id = str((instance or {}).get("id") or "")
+            if not instance_id:
+                raise SpiffError("Spiff did not return a process instance for the start message")
+            return instance_id
         created = self._json(self._request("POST", SpiffPaths.create_instance(model)))
         instance_id = str(created.get("id") or created.get("process_instance_id") or "")
         if not instance_id:
             raise SpiffError("Spiff did not return a process instance id")
-        self._json(self._request("POST", SpiffPaths.run_instance(model, instance_id), json=data))
+        self._json(self._request("POST", SpiffPaths.run_instance(model, instance_id)))
         return instance_id
+
+    def instance_status(self, model: str, instance_id: str) -> str | None:
+        """Procesinstansens status (fx ``user_input_required``, ``complete``, ``error``)."""
+        body = self._json(self._request("GET", SpiffPaths.instance(model, instance_id)))
+        return str(body.get("status")) if isinstance(body, dict) and body.get("status") else None
 
     def list_ready_tasks(self, model: str, instance_id: str) -> list[SpiffTask]:
         """Instansens tasks, der venter på en person (READY user/manual tasks)."""
@@ -217,22 +265,24 @@ class SpiffClient:
             self._json(self._request("GET", SpiffPaths.task(instance_id, task_guid)))
         )
 
-    def put_task(self, instance_id: str, task_guid: str, data: dict[str, Any]) -> None:
-        """Send formulardata og fuldfør tasken.
+    def put_task(self, instance_id: str, task_guid: str, data: dict[str, Any]) -> Any:
+        """Send formulardata og fuldfør tasken. Returnerer Spiffs svar (næste task).
 
         Raises:
-            SpiffValidationError: Hvis Spiff afviser data (400/422)
-            SpiffError: Ved andre fejl
+            SpiffValidationError: 400 med ``task_data_validation_error``
+            SpiffTaskError: Andre fejlsvar med en fejlbeskrivelse
+            SpiffError: Ingen forbindelse
         """
         response = self._request("PUT", SpiffPaths.task(instance_id, task_guid), json=data)
-        if response.status_code in (400, 422):
-            try:
-                body = response.json()
-            except ValueError:
-                body = None
-            raise _validation_errors(body)
         if response.status_code >= 400:
-            raise SpiffError(f"Spiff answered {response.status_code}")
+            error_code, message = _error_body(response)
+            if error_code == "task_data_validation_error":
+                raise SpiffValidationError(message, {"": [message]})
+            raise SpiffTaskError(response.status_code, error_code, message)
+        try:
+            return response.json()
+        except ValueError:
+            return None
 
 
 _client: SpiffClient | None = None

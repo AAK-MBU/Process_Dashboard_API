@@ -1,0 +1,39 @@
+{
+  "id": "ext-07-date-range-end-field",
+  "description": "minimumDate: \"field:periode:end\" sammenligner med slutdatoen i en periode.",
+  "extensions": true,
+  "today": "2026-11-01",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "periode": {
+        "type": "string"
+      },
+      "opfoelgning": {
+        "type": "string",
+        "format": "date",
+        "minimumDate": "field:periode:end"
+      }
+    }
+  },
+  "uiSchema": {
+    "periode": {
+      "ui:widget": "date-range"
+    }
+  },
+  "formData": {
+    "periode": "2026-11-01:::2027-01-31",
+    "opfoelgning": "2027-01-15"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "opfoelgning": [
+        {
+          "keyword": "custom",
+          "message": "must be equal to or greater than 'periode'"
+        }
+      ]
+    }
+  }
+}

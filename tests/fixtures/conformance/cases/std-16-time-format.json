@@ -1,0 +1,33 @@
+{
+  "id": "std-16-time-format",
+  "description": "format: time. RJSF's TimeWidget sender \"HH:MM:SS\".",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "med_sekunder": {
+        "type": "string",
+        "format": "time"
+      },
+      "uden_sekunder": {
+        "type": "string",
+        "format": "time"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "med_sekunder": "14:30:00",
+    "uden_sekunder": "14:30"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "uden_sekunder": [
+        {
+          "keyword": "format",
+          "message": "must match format \"time\""
+        }
+      ]
+    }
+  }
+}

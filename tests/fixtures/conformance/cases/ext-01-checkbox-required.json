@@ -1,0 +1,32 @@
+{
+  "id": "ext-01-checkbox-required",
+  "description": "Spiff: en obligatorisk boolean skal være true, også uden enum: [true].",
+  "extensions": true,
+  "today": "2026-11-01",
+  "schema": {
+    "type": "object",
+    "required": [
+      "partshoering"
+    ],
+    "properties": {
+      "partshoering": {
+        "type": "boolean"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "partshoering": false
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "partshoering": [
+        {
+          "keyword": "custom",
+          "message": "must have required property 'partshoering'"
+        }
+      ]
+    }
+  }
+}

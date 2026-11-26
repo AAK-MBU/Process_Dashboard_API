@@ -6,6 +6,10 @@ BPMN-id'erne (``id``) skal matche ``process_step.meta.spiff_task_spec`` i API'et
 GODKENDELSESFLOW = "procesoverblik/godkendelsesflow"
 SPROG_PLUS = "procesoverblik/sprog-plus"
 
+# Beskeder, der starter modellerne med data (message start events).
+START_GODKENDELSESFLOW = "procesoverblik/start-godkendelsesflow"
+START_SPROG_PLUS = "procesoverblik/start-sprog-plus"
+
 _BESLUTNING = {
     "type": "string",
     "title": "Beslutning",
@@ -164,6 +168,8 @@ MODELS: dict[str, list[dict]] = {
         },
     ],
 }
+
+MESSAGES = {START_GODKENDELSESFLOW: GODKENDELSESFLOW, START_SPROG_PLUS: SPROG_PLUS}
 
 # Gyldige svar pr. task, som seedet bruger til at spole demo-instanser frem.
 SAMPLE_ANSWERS: dict[str, dict] = {

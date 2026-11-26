@@ -1,0 +1,33 @@
+{
+  "id": "std-12-checkbox-enum-true",
+  "description": "Obligatorisk afkrydsning skrevet som enum: [true]. false er en fejl.",
+  "schema": {
+    "type": "object",
+    "required": [
+      "partshoering"
+    ],
+    "properties": {
+      "partshoering": {
+        "type": "boolean",
+        "enum": [
+          true
+        ]
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "partshoering": false
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "partshoering": [
+        {
+          "keyword": "enum",
+          "message": "must be equal to one of the allowed values"
+        }
+      ]
+    }
+  }
+}

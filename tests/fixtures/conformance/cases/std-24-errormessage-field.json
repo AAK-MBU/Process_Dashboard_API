@@ -1,0 +1,29 @@
+{
+  "id": "std-24-errormessage-field",
+  "description": "Egen fejltekst med errorMessage (ajv-errors, som Spiff har slået til). Teksten skal vises præcis.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "initialer": {
+        "type": "string",
+        "pattern": "^[A-ZÆØÅ]{2,4}$",
+        "errorMessage": "Skriv 2-4 store bogstaver"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "initialer": "abc"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "initialer": [
+        {
+          "keyword": "errorMessage",
+          "message": "Skriv 2-4 store bogstaver"
+        }
+      ]
+    }
+  }
+}
