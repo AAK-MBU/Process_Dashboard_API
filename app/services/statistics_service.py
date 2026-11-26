@@ -58,7 +58,9 @@ class StatisticsService:
     def get_process_statistics(self, process_id: int, days: int = 30) -> dict[str, Any]:
         """Aggregate statistics for a single (non-deleted) process."""
         statement = (
-            select(Process).where(Process.id == process_id).where(Process.deleted_at.is_(None))
+            select(Process)
+            .where(Process.id == process_id)
+            .where(Process.deleted_at.is_(None))
         )
         process = self.db.exec(statement).first()
         if not process:
@@ -164,9 +166,9 @@ class StatisticsService:
             .limit(limit)
         )
         if process_id is not None:
-            statement = statement.join(ProcessRun, ProcessStepRun.run_id == ProcessRun.id).where(
-                ProcessRun.process_id == process_id
-            )
+            statement = statement.join(
+                ProcessRun, ProcessStepRun.run_id == ProcessRun.id
+            ).where(ProcessRun.process_id == process_id)
 
         return [
             {
@@ -230,4 +232,7 @@ class StatisticsService:
         if extra_filter is not None:
             statement = statement.where(extra_filter)
 
-        return {day_value.isoformat(): count for day_value, count in self.db.exec(statement).all()}
+        return {
+            day_value.isoformat(): count
+            for day_value, count in self.db.exec(statement).all()
+        }
