@@ -1,6 +1,7 @@
 """Main application file for FastAPI app"""
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,16 +18,45 @@ from app.core.exceptions import (
     StepRunError,
 )
 from app.db.database import create_db_and_tables
+from app.integrations.spiff_events import SpiffEventListener, SpiffEventStore
 from app.middleware.audit_middleware_asgi import AuditLogMiddleware
 from app.models.events import register_events
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
-    """Application lifespan"""
+async def lifespan(app: FastAPI):
+    """Opretter tabeller og events og starter Spiff-lytteren, når den er slået til.
+
+    Lytterens buffer ligger på ``app.state.spiff_events`` (``None``, når
+    ``SPIFF_EVENTS_ENABLED`` er falsk).
+    """
     create_db_and_tables()
     register_events()
-    yield
+
+    app.state.spiff_events = None
+    listener = None
+    if settings.SPIFF_EVENTS_ENABLED:
+        store = SpiffEventStore(
+            maxlen=settings.SPIFF_EVENTS_BUFFER_SIZE,
+            capture_file=(
+                Path(settings.SPIFF_EVENTS_CAPTURE_FILE)
+                if settings.SPIFF_EVENTS_CAPTURE_FILE
+                else None
+            ),
+        )
+        listener = SpiffEventListener(
+            settings.SPIFF_EVENTS_HOST,
+            settings.SPIFF_EVENTS_PORT,
+            store,
+            allowed_hosts=settings.SPIFF_EVENTS_ALLOWED_HOSTS,
+        )
+        await listener.start()
+        app.state.spiff_events = store
+    try:
+        yield
+    finally:
+        if listener is not None:
+            await listener.stop()
 
 
 app = FastAPI(
