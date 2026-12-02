@@ -1185,6 +1185,36 @@ CORS_ORIGINS=["http://localhost:3000","https://dashboard.company.com"]
 
 ```
 
+### **Spiff Arena Event Stream**
+
+The API can receive Spiff Arena's event stream on a TCP port. The listener starts with the API when `SPIFF_EVENTS_ENABLED=true` and is off by default. It only collects events: it does not change runs or step runs.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SPIFF_EVENTS_ENABLED` | `false` | Start the listener |
+| `SPIFF_EVENTS_HOST` | `0.0.0.0` | Address the listener binds |
+| `SPIFF_EVENTS_PORT` | `9020` | TCP port |
+| `SPIFF_EVENTS_ALLOWED_HOSTS` | `[]` | Host names or IPs allowed to connect (JSON array). Empty allows any container on the network |
+| `SPIFF_EVENTS_BUFFER_SIZE` | `2000` | Events kept in memory |
+| `SPIFF_EVENTS_CAPTURE_FILE` | unset | JSONL file every event is appended to |
+
+Point Spiff's backend at the API container on a Docker network they share:
+
+```yaml
+SPIFFWORKFLOW_BACKEND_EVENT_STREAM_HOST: "<api container name>"
+SPIFFWORKFLOW_BACKEND_EVENT_STREAM_PORT: "9020"
+SPIFFWORKFLOW_BACKEND_EVENT_STREAM_ACK_ENABLED: "true"
+```
+
+With `ACK_ENABLED`, Spiff opens with the line `SPIFF-ANALYTICS/2`, the listener answers `READY`, and every event is acknowledged with `ACK <id>` in order; Spiff resends events that were not acknowledged. Without it, events lost while the listener is down are not resent.
+
+Read the events with an admin key:
+
+- `GET /api/v1/admin/spiff-events?process_instance_id=&after_seq=&limit=&include_raw=` returns the listener's counters and the buffered events, oldest first. 404 when the listener is disabled.
+- `DELETE /api/v1/admin/spiff-events` empties the buffer.
+
+The buffer lives in the API process, so it assumes a single uvicorn worker and is empty after a restart. The port is not published; only containers on the same Docker network can connect.
+
 ### **Docker Environment**
 
 For Docker deployments, use environment variables:
