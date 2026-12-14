@@ -5,8 +5,9 @@ sagens nøgle (``case_id``), og en ``CaseSystemClient``, der henter sagsdata og 
 principaler: sagsbehandleren og personerne i sagens sikkerhedssæt (az-idents) og
 sikkerhedsgrupperne i sættet (gruppenøgler).
 
-I første del svarer SBSYS-klienten med testdata fra tabellen ``mock_case_system_case``
-(``TestDataCaseSystemClient``), som demo-seedet fylder.
+``SBSYS_CLIENT`` vælger SBSYS-klienten: ``sbsys`` taler med SBSYS gennem teamets fælles
+klient (``app.integrations.sbsys``), ``testdata`` svarer fra tabellen
+``mock_case_system_case`` (``TestDataCaseSystemClient``), som demo-seedet fylder.
 """
 
 from abc import ABC, abstractmethod
@@ -135,11 +136,21 @@ class CaseSystem:
 def get_case_system(name: str, db: Session) -> CaseSystem | None:
     """Sagssystemet med navnet ``name``, eller None hvis det er ukendt."""
     if name == "sbsys":
-        if settings.SBSYS_CLIENT != "testdata":
+        client: CaseSystemClient
+        if settings.SBSYS_CLIENT == "testdata":
+            client = TestDataCaseSystemClient(db, "sbsys")
+        elif settings.SBSYS_CLIENT == "sbsys":
+            from app.integrations.sbsys import SbsysCaseSystemClient
+
+            try:
+                client = SbsysCaseSystemClient()
+            except Exception as e:  # ufuldstændig SBSYS-opsætning
+                raise CaseSystemError(f"SBSYS client not configured: {type(e).__name__}") from e
+        else:
             raise CaseSystemError(f"Unknown SBSYS_CLIENT '{settings.SBSYS_CLIENT}'")
         return CaseSystem(
             name="sbsys",
             resolver=SbsysCaseResolver(settings.SBSYS_CASE_REF_KIND),
-            client=TestDataCaseSystemClient(db, "sbsys"),
+            client=client,
         )
     return None

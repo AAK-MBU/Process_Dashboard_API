@@ -1,12 +1,12 @@
 """Opslag af en brugers sikkerhedsgrupper (az-ident → gruppenøgler).
 
-Grupperne og deres medlemmer leveres af et eksternt system, som også fodrer SBSYS'
-sikkerhedsgrupper, så gruppenøglerne er de samme som dem, der står på sagens
-sikkerhedssæt. API'et gemmer ikke medlemskab af grupperne, kun brugerens egne grupper
-fra seneste opslag (``user_group_cache``).
+Grupperne slås op i SBSYS (``SbsysGroupDirectory`` i ``app.integrations.sbsys``), så
+gruppenøglerne er de samme som dem, der står på sagens sikkerhedssæt. API'et gemmer ikke
+medlemskab af grupperne, kun brugerens egne grupper fra seneste opslag
+(``user_group_cache``).
 
-I første del svarer opslaget med testdata fra ``mock_security_group_member``
-(``TestDataGroupDirectory``).
+``GROUP_DIRECTORY_CLIENT`` vælger opslaget: ``sbsys`` eller ``testdata``, der svarer fra
+``mock_security_group_member`` (``TestDataGroupDirectory``).
 """
 
 from abc import ABC, abstractmethod
@@ -54,4 +54,11 @@ def get_group_directory(db: Session) -> GroupDirectory:
     """
     if settings.GROUP_DIRECTORY_CLIENT == "testdata":
         return TestDataGroupDirectory(db)
+    if settings.GROUP_DIRECTORY_CLIENT == "sbsys":
+        from app.integrations.sbsys import SbsysGroupDirectory
+
+        try:
+            return SbsysGroupDirectory()
+        except Exception as e:  # ufuldstændig SBSYS-opsætning
+            raise GroupDirectoryError(f"SBSYS client not configured: {type(e).__name__}") from e
     raise GroupDirectoryError(f"Unknown GROUP_DIRECTORY_CLIENT '{settings.GROUP_DIRECTORY_CLIENT}'")
