@@ -37,7 +37,9 @@ from app.integrations.spiff import SpiffClient, get_spiff_client  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import (  # noqa: E402
     ApiKeyCreate,
-    CaseAccess,
+    CasePrincipal,
+    MockSecurityGroupMember,
+    PrincipalType,
     Process,
     ProcessRun,
     ProcessRunCreate,
@@ -190,7 +192,32 @@ class World:
         return run.id
 
     def case_access(self, az: str, case: str) -> None:
-        self.db.add(CaseAccess(case_system="sbsys", case_id=case, az_ident=az.lower()))
+        self.db.add(
+            CasePrincipal(
+                case_system="sbsys",
+                case_id=case,
+                principal_type=PrincipalType.USER,
+                principal=az.lower(),
+            )
+        )
+        self.db.commit()
+
+    def case_group(self, group: str, case: str) -> None:
+        """Sikkerhedsgruppen ``group`` står på sagen."""
+        self.db.add(
+            CasePrincipal(
+                case_system="sbsys",
+                case_id=case,
+                principal_type=PrincipalType.GROUP,
+                principal=group,
+            )
+        )
+        self.db.commit()
+
+    def member(self, az: str, *groups: str) -> None:
+        """az-identet er medlem af grupperne i gruppeopslagets testdata."""
+        for group in groups:
+            self.db.add(MockSecurityGroupMember(group_key=group, az_ident=az.lower()))
         self.db.commit()
 
     def participant(
@@ -200,11 +227,13 @@ class World:
         step_id: int | None = None,
         valid_from: datetime | None = None,
         valid_to: datetime | None = None,
+        principal_type: PrincipalType = PrincipalType.USER,
     ) -> None:
         self.db.add(
             ProcessRunParticipant(
                 run_id=run_id,
-                az_ident=az.lower(),
+                principal_type=principal_type,
+                principal=az.lower() if principal_type == PrincipalType.USER else az,
                 step_id=step_id,
                 valid_from=valid_from,
                 valid_to=valid_to,

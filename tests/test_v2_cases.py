@@ -8,7 +8,7 @@ from app.core.config import settings
 from app.integrations.case_system import CaseSystemError, TestDataCaseSystemClient
 from app.integrations.spiff import SpiffClient, get_spiff_client
 from app.main import app
-from app.models import Case, CaseAccess, ProcessRun
+from app.models import Case, CasePrincipal, PrincipalType, ProcessRun
 from app.services.case_service import CaseService
 from tests.seed_helpers import seed_v2_demo
 
@@ -92,9 +92,12 @@ def test_first_visit_creates_case_and_access_once(client, user, session, seeded)
         "latest_run_at": None,
     }
     assert first.json()["runs"] == []
-    access = session.exec(select(CaseAccess.az_ident).where(CaseAccess.case_id == "261901")).all()
-    assert sorted(access) == ["az90001", "az90011"]
-    again = client.put("/api/v2/cases/sbsys/261901", headers=user("az90011"))
+    rows = session.exec(select(CasePrincipal).where(CasePrincipal.case_id == "261901")).all()
+    assert sorted((r.principal_type, r.principal) for r in rows) == [
+        (PrincipalType.GROUP, "sg-af-1"),
+        (PrincipalType.USER, "az90001"),
+    ]
+    again = client.put("/api/v2/cases/sbsys/261901", headers=user("az90011"))  # via gruppe
     assert again.status_code == 200
     assert again.json()["case"] == first.json()["case"]
     assert _case_count(session, "261901") == 1
@@ -106,7 +109,7 @@ def test_first_visit_without_access_creates_nothing(client, user, session, seede
     response = client.put("/api/v2/cases/sbsys/262901", headers=user("az90001"))  # Skole B
     assert response.status_code == 404
     assert _case_count(session, "262901") == 0
-    assert session.exec(select(CaseAccess).where(CaseAccess.case_id == "262901")).all() == []
+    assert session.exec(select(CasePrincipal).where(CasePrincipal.case_id == "262901")).all() == []
 
 
 def test_case_ref_as_sagsnummer(client, user, seeded, monkeypatch):
@@ -121,7 +124,7 @@ def test_case_system_failure_is_502(client, user, seeded, monkeypatch):
     def boom(self, case_id):
         raise CaseSystemError("down")
 
-    monkeypatch.setattr(TestDataCaseSystemClient, "get_access", boom)
+    monkeypatch.setattr(TestDataCaseSystemClient, "get_principals", boom)
     assert client.put("/api/v2/cases/sbsys/261901", headers=user("az90001")).status_code == 502
 
 

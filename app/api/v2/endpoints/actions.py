@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, status
 
 from app.api.dependencies import RunAccessServiceDep
-from app.api.v2.deps import ActionServiceDep
+from app.api.v2.deps import ActionServiceDep, CaseServiceDep
 from app.api.v2.identity import V2User
 from app.core.action_ref import InvalidActionRef, verify_action_ref
 from app.integrations.spiff import SpiffError
@@ -27,11 +27,13 @@ def execute_action(
     az_ident: V2User,
     access: RunAccessServiceDep,
     actions: ActionServiceDep,
+    cases: CaseServiceDep,
 ) -> ViewResponse | CloseResponse | RedirectResponse:
     try:
         ref = verify_action_ref(body.ref, az_ident)
     except InvalidActionRef as e:
         raise HTTPException(status_code=400, detail="Invalid action ref") from e
+    cases.sync_run_case(ref.run_id)
     if not access.can_access(ref.run_id, az_ident):
         raise HTTPException(status_code=404, detail="Process run not found")
     try:

@@ -92,6 +92,16 @@ class Settings(BaseSettings):
     SBSYS_CASE_REF_KIND: str = Field(default="sag_id")
     # Which CaseSystemClient answers for SBSYS. Only "testdata" exists for now.
     SBSYS_CLIENT: str = Field(default="testdata")
+    # Case principals (caseworker, persons and security groups) are fetched again from the
+    # case system when a case or a run on it is accessed and the stored ones are older than
+    # this. 0 = on every access.
+    CASE_PRINCIPALS_MAX_AGE_SECONDS: int = Field(default=0)
+
+    # Lookup of a user's security groups (az-ident -> groups). Only "testdata" exists for now.
+    GROUP_DIRECTORY_CLIENT: str = Field(default="testdata")
+    # The groups found at login hold until the next login. As a safety net they also expire
+    # every night at this local time (Europe/Copenhagen), like the BFF's session cookie.
+    GROUP_CACHE_DAILY_EXPIRY: str = Field(default="00:00", pattern=r"^\d{2}:\d{2}$")
 
 
 # Global settings instance

@@ -12,15 +12,17 @@ from tests.conftest import headers
         ("get", "/api/v2/runs/{run}/case", None),
         ("delete", "/api/v2/runs/{run}/case", None),
         ("get", "/api/v2/runs/{run}/participants", None),
-        ("post", "/api/v2/runs/{run}/participants", {"az_ident": "az1"}),
+        ("post", "/api/v2/runs/{run}/participants", {"principal": "az1"}),
         ("delete", "/api/v2/runs/{run}/participants/1", None),
-        ("get", "/api/v2/admin/case-access", None),
+        ("get", "/api/v2/admin/case-principals", None),
         (
             "post",
-            "/api/v2/admin/case-access",
-            {"case_system": "s", "case_id": "1", "az_ident": "a"},
+            "/api/v2/admin/case-principals",
+            {"case_system": "s", "case_id": "1", "principal": "a"},
         ),
-        ("delete", "/api/v2/admin/case-access?case_system=s&case_id=1&az_ident=a", None),
+        ("delete", "/api/v2/admin/case-principals?case_system=s&case_id=1&principal=a", None),
+        ("get", "/api/v2/admin/mock-groups", None),
+        ("put", "/api/v2/admin/mock-groups", {"group_key": "g", "members": []}),
         (
             "put",
             "/api/v2/admin/mock-cases",
@@ -47,8 +49,8 @@ def test_case_link_lifecycle(client, keys, world, user):
     )
     assert put.json() == {"run_id": run, "case_system": "sbsys", "case_id": "S-1"}
     client.post(
-        "/api/v2/admin/case-access",
-        json={"case_system": "sbsys", "case_id": "S-1", "az_ident": "AZ5"},
+        "/api/v2/admin/case-principals",
+        json={"case_system": "sbsys", "case_id": "S-1", "principal": "AZ5"},
         headers=admin,
     )
     assert client.get(f"/api/v2/runs/{run}", headers=user("az5")).status_code == 200
@@ -61,14 +63,15 @@ def test_participants_lifecycle(client, keys, world, user):
     admin = headers(keys["admin"])
     created = client.post(
         f"/api/v2/runs/{run}/participants",
-        json={"az_ident": "AZ7", "step_id": world.steps[1].id, "access": "act"},
+        json={"principal": "AZ7", "step_id": world.steps[1].id, "access": "act"},
         headers=admin,
     )
     assert created.status_code == 201, created.text
-    assert created.json()["az_ident"] == "az7"
+    assert created.json()["principal"] == "az7"
+    assert created.json()["principal_type"] == "user"
     assert client.get(f"/api/v2/runs/{run}", headers=user("az7")).status_code == 200
     wrong_step = client.post(
-        f"/api/v2/runs/{run}/participants", json={"az_ident": "az7", "step_id": 999}, headers=admin
+        f"/api/v2/runs/{run}/participants", json={"principal": "az7", "step_id": 999}, headers=admin
     )
     assert wrong_step.status_code == 400
     pid = created.json()["id"]
@@ -79,11 +82,11 @@ def test_participants_lifecycle(client, keys, world, user):
 
 def test_case_access_mock_cases_and_workflow_types(client, keys, world, user):
     admin = headers(keys["admin"])
-    row = {"case_system": "sbsys", "case_id": "77", "az_ident": "az1"}
-    assert client.post("/api/v2/admin/case-access", json=row, headers=admin).status_code == 201
-    assert client.get("/api/v2/admin/case-access?az_ident=AZ1", headers=admin).json() == [row]
+    row = {"case_system": "sbsys", "case_id": "77", "principal_type": "user", "principal": "az1"}
+    assert client.post("/api/v2/admin/case-principals", json=row, headers=admin).status_code == 201
+    assert client.get("/api/v2/admin/case-principals?principal=AZ1", headers=admin).json() == [row]
     gone = client.delete(
-        "/api/v2/admin/case-access?case_system=sbsys&case_id=77&az_ident=az1", headers=admin
+        "/api/v2/admin/case-principals?case_system=sbsys&case_id=77&principal=az1", headers=admin
     )
     assert gone.status_code == 204
 

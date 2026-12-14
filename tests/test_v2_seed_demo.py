@@ -3,7 +3,7 @@
 import pytest
 from sqlmodel import select
 
-from app.models import Case, CaseAccess, MockCaseSystemCase, ProcessRun, WorkflowType
+from app.models import Case, CasePrincipal, MockCaseSystemCase, ProcessRun, WorkflowType
 from tests.seed_helpers import seed_v2_demo
 
 
@@ -50,8 +50,15 @@ def test_seed_creates_the_scenario(session, seeded):
     only_in_case_system = testdata - known
     assert only_in_case_system == {f"SBSYS-26-{u}901" for u in "ABCDE"}
     # PUF-medarbejdere har aldrig sagsadgang.
-    pufs = session.exec(select(CaseAccess).where(CaseAccess.az_ident.in_(["az90021", "az90022"])))
+    pufs = session.exec(
+        select(CasePrincipal).where(CasePrincipal.principal.in_(["az90021", "az90022"]))
+    )
     assert pufs.all() == []
+    # AF-medarbejderne står ikke selv på sagerne; de ser dem via sikkerhedsgruppen.
+    af = session.exec(
+        select(CasePrincipal).where(CasePrincipal.principal.in_(["az90011", "az90012"]))
+    )
+    assert af.all() == []
 
 
 def test_expected_visibility_matches_facit():

@@ -137,6 +137,7 @@ uv run alembic current             # show the database's revision
 | `0001_baseline` | The schema of 2.18.0 (`origin/main`) |
 | `0002_v2_cases` | Nullable `process_run.case_system`, `case_id` (composite index), `spiff_instance_id`; nullable `process_step.meta`; `process_step_run.status` widened to `VARCHAR(25)` (for `ACTION_REQUIRED`); index `(run_id, step_id)`; tables `case`, `case_access`, `process_run_participant`, `workflow_type`, `mock_case_system_case` |
 | `0003_workflow_message_name` | Nullable `workflow_type.spiff_message_name` |
+| `0004_principals` | `case_access` → `case_principal` (`principal_type` `user`\|`group`, `principal`; existing rows become `user`); `process_run_participant.az_ident` → `principal` (`VARCHAR(100)`) + `principal_type`; nullable `case.principals_synced_at`; tables `user_group_cache`, `mock_security_group_member`; nullable `mock_case_system_case.groups` |
 
 **Existing databases** (created by `create_all` from 2.18.0) are marked as being at the baseline once, then upgraded:
 
@@ -164,7 +165,12 @@ The API verifies the JWT with the BFF's public key from `BFF_ASSERTION_PUBLIC_KE
 
 ### Access
 
-A run belongs to a case through `(case_system, case_id)`. It is visible when the user has a row in `case_access` for that case **or** is an active participant on the run (`process_run_participant`, optional step and validity period). The check is two `EXISTS` subqueries in the paginated query, so pages, totals, counts and facets only count visible runs. Anything invisible is 404.
+Access is given to **principals**: a person (`user`, an az-ident) or a security group (`group`, the group's key, compared exactly). A user's principals are their az-ident plus the security groups they are a member of.
+
+A run belongs to a case through `(case_system, case_id)`. It is visible when one of the user's principals is on the case (`case_principal`) **or** is an active participant on the run (`process_run_participant`, optional step and validity period). The check is two `EXISTS` subqueries in the paginated query, so pages, totals, counts and facets only count visible runs. Anything invisible is 404.
+
+- **Case principals** come from the case system: the caseworker and the persons in the case's security set (`user`) and the security groups in it (`group`). They are fetched again whenever the case page, a run, an action or a rerun is accessed (and the stored ones are older than `CASE_PRINCIPALS_MAX_AGE_SECONDS`, default 0 = every access); lists use the stored principals. A case the case system no longer knows loses all principals; if the case system fails, the stored principals are kept and a warning is logged.
+- **The user's groups** come from the group lookup (`app/integrations/group_directory.py`, `GROUP_DIRECTORY_CLIENT`; only `testdata` exists, backed by `mock_security_group_member`). The BFF calls `POST /api/v2/me/login` at login; the groups are stored in `user_group_cache` and hold until the next login, and at most until the nightly expiry at `GROUP_CACHE_DAILY_EXPIRY` (Danish time, default `00:00`). Without valid cached groups, the first call looks them up. If the lookup fails, access fails closed: no groups, only access given directly to the az-ident, nothing cached.
 
 ### Endpoints
 
@@ -176,19 +182,20 @@ A run belongs to a case through `(case_system, case_id)`. It is visible when the
 | POST | `/api/v2/runs/counts` | `{"filters": {...}, "buckets": {"name": {...}}}` → `{"name": count}` |
 | GET | `/api/v2/runs/facets?field=process_id\|meta.<field>` | `[{value, label, count}]` |
 | POST | `/api/v2/step-runs/{step_run_id}/rerun` | Rerun a failed step (as v1) |
-| GET | `/api/v2/me/access` | The caller's cases, participant runs and visible run count |
+| POST | `/api/v2/me/login` | Look up the caller's security groups again (BFF calls it at login) → `{az_ident, groups, group_lookup_failed}` |
+| GET | `/api/v2/me/access` | The caller's groups, cases, participant runs and visible run count |
 | GET | `/api/v2/cases` | Cases the caller can see, also cases without runs (`q`, `enhed`, `run_status`, paging) |
-| PUT | `/api/v2/cases/{case_system}/{case_ref}` | Case page: resolve the reference, fetch access for unknown cases, create the case; returns case, visible runs and workflow types |
+| PUT | `/api/v2/cases/{case_system}/{case_ref}` | Case page: resolve the reference, fetch the case's principals, create unknown cases; returns case, visible runs and workflow types |
 | POST | `/api/v2/cases/{case_system}/{case_id}/runs` | Start a workflow (`{"workflow": key}`): run, step runs, Spiff process instance |
 | POST | `/api/v2/actions/execute` | Execute an action by its signed `ref` (`open_task` → view, `submit_task` → close or view with `extraErrors`, `rerun` → close) |
 
 Shared run filters: `process_id` (id or comma list), `run_status`, `step_status` (`pending`, `running`, `action_required`, `completed`, `failed`, `skipped`, `cancelled`), `q`, `failed_at`, `meta_filter`, `case_system`, `case_id`, `created/started/finished_after/before`, `order_by` (run column, `meta.<field>`, `process_name`, `duration`, `step:<step_id>.status|started_at|finished_at`), `sort_direction`, `page`, `size`.
 
-Admin key only: `GET|PUT|DELETE /api/v2/runs/{id}/case`, `GET|POST /api/v2/runs/{id}/participants`, `DELETE /api/v2/runs/{id}/participants/{pid}`, `GET|POST|DELETE /api/v2/admin/case-access`, `PUT /api/v2/admin/mock-cases` (case-system test data), `GET|PUT /api/v2/admin/workflow-types`.
+Admin key only: `GET|PUT|DELETE /api/v2/runs/{id}/case`, `GET|POST /api/v2/runs/{id}/participants`, `DELETE /api/v2/runs/{id}/participants/{pid}`, `GET|POST|DELETE /api/v2/admin/case-principals`, `PUT /api/v2/admin/mock-cases` (case-system test data, `access` = persons, `groups` = security groups), `GET|PUT /api/v2/admin/mock-groups` (group lookup test data), `GET|PUT /api/v2/admin/workflow-types`.
 
 ### Case systems, workflows and Spiff
 
-- **Case systems** (`app/integrations/case_system.py`): each has a `CaseResolver` (SBSYS: `SBSYS_CASE_REF_KIND=sag_id|sagsnummer`) and a `CaseSystemClient` (case number, unit, access list). Only a test-data client exists (`SBSYS_CLIENT=testdata`), backed by `mock_case_system_case`.
+- **Case systems** (`app/integrations/case_system.py`): each has a `CaseResolver` (SBSYS: `SBSYS_CASE_REF_KIND=sag_id|sagsnummer`) and a `CaseSystemClient` (case number, unit, principals). Only a test-data client exists (`SBSYS_CLIENT=testdata`), backed by `mock_case_system_case`.
 - **Workflow types** (`workflow_type`): `key`, `label`, `case_system`, `process_id`, `spiff_model`. Starting one copies `enhed` and `case_number` from the case into the run's `meta`.
 - **Spiff** (`app/integrations/spiff.py`): `SPIFF_URL`, and one of `SPIFF_TOKEN` (bearer), `SPIFF_API_KEY` (service account key, sent as `SpiffWorkflow-Api-Key`) or `SPIFF_CLIENT_ID` + `SPIFF_CLIENT_SECRET` + `SPIFF_TOKEN_URL`. The REST paths in `SpiffPaths` are checked against spiffworkflow-backend's `api.yml`. A workflow is started with its case data through `POST /v1.0/messages/{workflow_type.spiff_message_name}` (a message start event); `create` + `run` is the fallback for workflow types without a message name, and Spiff ignores the data there. A step is linked to a Spiff task by `process_step.meta.spiff_task_spec` (the BPMN task id); `process_step.meta.icon` holds the step's SVG icon.
 - **Form validation** (`app/validation/forms.py`): Spiff does not validate task data on submit unless `SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA=true`, and then it only reports the first error in English. The API therefore validates before it submits, like RJSF 6.5 + ajv8 in Spiff Arena (draft-07, ajv-formats, ajv-errors `errorMessage`, `data-url`) plus Spiff's frontend rules (required boolean, `minimumDate`/`maximumDate` with "today" in Danish time, `date-range`, `numeric-range`). All errors come back at once as RJSF `extraErrors`, keyed by field path. The schema is the one Spiff gave when the task was opened (kept server-side per run, step run and task for at least the ref lifetime; fetched again on a miss), never one from the client. `tests/test_form_validation.py` runs the RJSF conformance suite (`tests/fixtures/conformance`, or `CONFORMANCE_DIR`).
@@ -199,7 +206,7 @@ Admin key only: `GET|PUT|DELETE /api/v2/runs/{id}/case`, `GET|POST /api/v2/runs/
 
 ### Demo data and local stack
 
-`scripts/seed_v2_demo.py` seeds units Skole A–D and Dagtilbud Øst (AF-gruppe 1: A, B; AF-gruppe 2: C, D, Dagtilbud Øst), the processes Godkendelsesflow and Sprog-plus with their workflow types, 26 runs each on its own SBSYS case (`SBSYS-26-A101` …), case access, participants, case-system test data (including `SBSYS-26-x901` cases the API does not know yet) and a `bff` API key. All names, CPR numbers and case numbers are made up.
+`scripts/seed_v2_demo.py` seeds units Skole A–D and Dagtilbud Øst (AF-gruppe 1: A, B; AF-gruppe 2: C, D, Dagtilbud Øst), the processes Godkendelsesflow and Sprog-plus with their workflow types, 26 runs each on its own SBSYS case (`SBSYS-26-A101` …), case principals (the school leader as a person, the AF group's security group `sg-af-1`/`sg-af-2`, whose member is the AF employee), participants, case-system test data (including `SBSYS-26-x901` cases the API does not know yet) and a `bff` API key. All names, CPR numbers and case numbers are made up.
 
 ```bash
 uv run python scripts/seed_v2_demo.py                         # prints the bff key once

@@ -11,7 +11,7 @@ from fastapi_pagination import Page, Params
 from fastapi_pagination.ext.sqlmodel import paginate
 
 from app.api.dependencies import RequireAdminKey, RunAccessServiceDep
-from app.api.v2.deps import ActionServiceDep, RunFiltersDep, V2RunServiceDep
+from app.api.v2.deps import ActionServiceDep, CaseServiceDep, RunFiltersDep, V2RunServiceDep
 from app.api.v2.identity import V2User
 from app.core.pagination import add_pagination_links
 from app.db.database import SessionDep
@@ -96,9 +96,15 @@ def run_facets(
 
 @router.get("/{run_id}", response_model=RunWithSteps, summary="En synlig kørsel med steps")
 def get_run(
-    run_id: int, az_ident: V2User, service: V2RunServiceDep, actions: ActionServiceDep
+    run_id: int,
+    az_ident: V2User,
+    service: V2RunServiceDep,
+    actions: ActionServiceDep,
+    cases: CaseServiceDep,
 ) -> RunWithSteps:
-    """404, hvis kørslen ikke findes, eller brugeren ikke kan se den."""
+    """404, hvis kørslen ikke findes, eller brugeren ikke kan se den. Principalerne for
+    kørslens sag hentes igen i sagssystemet først."""
+    cases.sync_run_case(run_id)
     run = service.get_visible_run(run_id, az_ident)
     if run is None:
         raise HTTPException(status_code=404, detail="Process run not found")

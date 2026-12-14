@@ -10,9 +10,11 @@ Scenariet følger adgangsmodellen:
 - Hver skole har tre kørsler af hver proces, Dagtilbud Øst to Sprog-plus-kørsler. Hver
   kørsel har sin egen SBSYS-sag (sagsnummer fx ``SBSYS-26-A101``), og enheden står i
   ``meta.enhed``.
-- Sagsadgang (``case_access``): skolelederen til sager i egen enhed, AF-medarbejderen til
-  alle sager i egen AF-gruppe. PUF-medarbejdere har ingen sagsadgang og ser kun kørsler,
-  de er deltagere på.
+- Sagsadgang (``case_principal``): skolelederen står som person på sager i egen enhed
+  (sagsbehandler), og AF-gruppens sikkerhedsgruppe (``sg-af-1``/``sg-af-2``) står på alle
+  sager i gruppens enheder. AF-medarbejderen ser sagerne som medlem af gruppen
+  (``mock_security_group_member``). PUF-medarbejdere har ingen sagsadgang og ser kun
+  kørsler, de er deltagere på.
 - Sagssystemets testdata (``mock_case_system_case``) har alle sager plus én sag pr. enhed,
   som API'et endnu ikke kender (``SBSYS-26-A901`` …), og én kendt sag uden kørsler
   (``SBSYS-26-B801``).
@@ -36,6 +38,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,10 +51,12 @@ from app.models import (  # noqa: E402
     ApiKey,
     ApiKeyCreate,
     Case,
-    CaseAccess,
+    CasePrincipal,
     MockCaseSystemCase,
+    MockSecurityGroupMember,
     ParticipantAccess,
     ParticipantCreate,
+    PrincipalType,
     Process,
     ProcessRun,
     ProcessRunCreate,
@@ -59,6 +64,7 @@ from app.models import (  # noqa: E402
     ProcessStep,
     ProcessStepRun,
     StepRunStatus,
+    UserGroupCache,
     WorkflowType,
 )
 from app.models.events import register_events  # noqa: E402
@@ -173,6 +179,8 @@ UNIT_LEADER = {
     "Skole D": "Skoleleder 4",
 }
 AF_STAFF = {"AF-gruppe 1": "AF-medarbejder 1", "AF-gruppe 2": "AF-medarbejder 2"}
+# Sikkerhedsgruppen for hver AF-gruppe. AF-medarbejderen er medlem af sin gruppe.
+AF_SECURITY_GROUP = {"AF-gruppe 1": "sg-af-1", "AF-gruppe 2": "sg-af-2"}
 
 # Hvem udfører hvilket step. "leder" og "af" slås op ud fra kørslens enhed.
 EXECUTORS: dict[str, dict[str, str]] = {
@@ -224,12 +232,19 @@ def unit_group(unit: str) -> str:
     return next(group for group, units in AF_GROUPS.items() if unit in units)
 
 
-def case_access_for_unit(unit: str) -> list[str]:
-    """az-idents med sagsadgang til sager i enheden: lederen og AF-gruppens medarbejder."""
-    people = [AF_STAFF[unit_group(unit)]]
-    if unit in UNIT_LEADER:
-        people.insert(0, UNIT_LEADER[unit])
-    return [PERSONAS[p] for p in people]
+def case_users_for_unit(unit: str) -> list[str]:
+    """az-idents, der står som person på sager i enheden: lederen (sagsbehandler)."""
+    return [PERSONAS[UNIT_LEADER[unit]]] if unit in UNIT_LEADER else []
+
+
+def case_groups_for_unit(unit: str) -> list[str]:
+    """Sikkerhedsgrupper på sager i enheden: AF-gruppens sikkerhedsgruppe."""
+    return [AF_SECURITY_GROUP[unit_group(unit)]]
+
+
+def group_members() -> dict[str, list[str]]:
+    """Medlemmer af demo-sikkerhedsgrupperne i gruppeopslagets testdata."""
+    return {key: [PERSONAS[AF_STAFF[group]]] for group, key in AF_SECURITY_GROUP.items()}
 
 
 @dataclass
@@ -351,7 +366,13 @@ def reset(db: Session) -> None:
         db.exec(delete(ProcessStep).where(col(ProcessStep.process_id).in_(process_ids)))
         db.exec(delete(Process).where(col(Process.id).in_(process_ids)))
     case_ids = _demo_case_ids()
-    for model in (CaseAccess, Case, MockCaseSystemCase):
+    db.exec(
+        delete(MockSecurityGroupMember).where(
+            col(MockSecurityGroupMember.group_key).in_(list(AF_SECURITY_GROUP.values()))
+        )
+    )
+    db.exec(delete(UserGroupCache).where(col(UserGroupCache.az_ident).in_(list(PERSONAS.values()))))
+    for model in (CasePrincipal, Case, MockCaseSystemCase):
         db.exec(
             delete(model).where(model.case_system == CASE_SYSTEM, col(model.case_id).in_(case_ids))
         )
@@ -466,6 +487,11 @@ def seed(db: Session, spiff=None) -> list[PlannedRun]:
     access = RunAccessService(db)
     planned = plan()
 
+    # Gruppeopslagets testdata: AF-medarbejderne er medlem af deres sikkerhedsgruppe.
+    for key, members in group_members().items():
+        for az in members:
+            db.add(MockSecurityGroupMember(group_key=key, az_ident=az))
+
     # Sagssystemets testdata: alle sager med adgang efter enhed.
     all_cases = [PlannedCase(r.case_id, r.case_number, r.unit, True) for r in planned]
     all_cases += extra_cases()
@@ -477,7 +503,8 @@ def seed(db: Session, spiff=None) -> list[PlannedRun]:
                 case_number=item.case_number,
                 enhed=item.unit,
                 title=f"Sag i {item.unit}",
-                access=case_access_for_unit(item.unit),
+                access=case_users_for_unit(item.unit),
+                groups=case_groups_for_unit(item.unit),
             )
         )
         if item.known:
@@ -488,10 +515,20 @@ def seed(db: Session, spiff=None) -> list[PlannedRun]:
                     case_number=item.case_number,
                     enhed=item.unit,
                     created_by="seed_v2_demo",
+                    principals_synced_at=datetime.now(UTC).replace(tzinfo=None),
                 )
             )
-            for az in case_access_for_unit(item.unit):
-                db.add(CaseAccess(case_system=CASE_SYSTEM, case_id=item.case_id, az_ident=az))
+            principals = [(PrincipalType.USER, az) for az in case_users_for_unit(item.unit)]
+            principals += [(PrincipalType.GROUP, g) for g in case_groups_for_unit(item.unit)]
+            for principal_type, principal in principals:
+                db.add(
+                    CasePrincipal(
+                        case_system=CASE_SYSTEM,
+                        case_id=item.case_id,
+                        principal_type=principal_type,
+                        principal=principal,
+                    )
+                )
     db.commit()
 
     for item in planned:
@@ -521,7 +558,7 @@ def seed(db: Session, spiff=None) -> list[PlannedRun]:
             access.add_participant(
                 run.id,
                 ParticipantCreate(
-                    az_ident=PERSONAS[persona],
+                    principal=PERSONAS[persona],
                     step_id=steps[step].id,
                     access=ParticipantAccess.ACT,
                     created_by="seed_v2_demo",

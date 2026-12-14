@@ -1,68 +1,84 @@
-"""Admin-vedligeholdelse til API v2: sagsadgang, testdata for sagssystemet og workflowtyper.
+"""Admin-vedligeholdelse til API v2: sagens principaler, testdata for sagssystemet og
+gruppeopslaget, og workflowtyper.
 
 Alle endpoints kræver en admin-nøgle.
 """
 
 from fastapi import APIRouter, HTTPException, Query, status
-from sqlmodel import select
+from sqlmodel import delete, select
 
 from app.api.dependencies import RequireAdminKey, RunAccessServiceDep
 from app.db.database import SessionDep
 from app.models import (
-    CaseAccessRow,
+    CasePrincipalRow,
     MockCaseCreate,
     MockCaseSystemCase,
+    MockGroupMembers,
+    MockSecurityGroupMember,
+    PrincipalType,
     Process,
     WorkflowType,
     WorkflowTypeCreate,
     normalize_az_ident,
+    normalize_group_key,
 )
 
 router = APIRouter()
 
 
-@router.get("/case-access", response_model=list[CaseAccessRow], summary="[Admin] List sagsadgang")
-def list_case_access(
+@router.get(
+    "/case-principals",
+    response_model=list[CasePrincipalRow],
+    summary="[Admin] List sagens principaler",
+)
+def list_case_principals(
     access: RunAccessServiceDep,
     admin_key: RequireAdminKey,
-    az_ident: str | None = Query(None),
     case_system: str | None = Query(None),
-) -> list[CaseAccessRow]:
-    try:
-        rows = access.list_case_access(az_ident, case_system)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return [CaseAccessRow.model_validate(row, from_attributes=True) for row in rows]
+    case_id: str | None = Query(None),
+    principal: str | None = Query(None, description="az-ident eller gruppenøgle"),
+) -> list[CasePrincipalRow]:
+    rows = access.list_case_principals(case_system, case_id, principal)
+    return [CasePrincipalRow.model_validate(row, from_attributes=True) for row in rows]
 
 
 @router.post(
-    "/case-access",
-    response_model=CaseAccessRow,
+    "/case-principals",
+    response_model=CasePrincipalRow,
     status_code=status.HTTP_201_CREATED,
-    summary="[Admin] Giv en bruger adgang til en sag",
+    summary="[Admin] Giv en person eller sikkerhedsgruppe adgang til en sag",
+    description=(
+        "Bemærk: sagens principaler hentes igen i sagssystemet, når sagen tilgås, og "
+        "erstatter da rækker, der er sat her."
+    ),
 )
-def add_case_access(
-    body: CaseAccessRow, access: RunAccessServiceDep, admin_key: RequireAdminKey
-) -> CaseAccessRow:
+def add_case_principal(
+    body: CasePrincipalRow, access: RunAccessServiceDep, admin_key: RequireAdminKey
+) -> CasePrincipalRow:
     try:
-        row = access.add_case_access(body.case_system, body.case_id, body.az_ident)
+        row = access.add_case_principal(
+            body.case_system, body.case_id, body.principal_type, body.principal
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return CaseAccessRow.model_validate(row, from_attributes=True)
+    return CasePrincipalRow.model_validate(row, from_attributes=True)
 
 
 @router.delete(
-    "/case-access", status_code=status.HTTP_204_NO_CONTENT, summary="[Admin] Fjern sagsadgang"
+    "/case-principals",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="[Admin] Fjern en principal fra en sag",
 )
-def remove_case_access(
+def remove_case_principal(
     access: RunAccessServiceDep,
     admin_key: RequireAdminKey,
     case_system: str = Query(...),
     case_id: str = Query(...),
-    az_ident: str = Query(...),
+    principal: str = Query(...),
+    principal_type: PrincipalType = Query(PrincipalType.USER),
 ) -> None:
     try:
-        access.remove_case_access(case_system, case_id, az_ident)
+        access.remove_case_principal(case_system, case_id, principal_type, principal)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -77,6 +93,7 @@ def put_mock_case(
 ) -> MockCaseCreate:
     try:
         access = sorted({normalize_az_ident(az) for az in body.access})
+        groups = sorted({normalize_group_key(g) for g in body.groups})
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     row = session.get(MockCaseSystemCase, (body.case_system, body.case_id)) or MockCaseSystemCase(
@@ -86,9 +103,48 @@ def put_mock_case(
     row.enhed = body.enhed
     row.title = body.title
     row.access = access
+    row.groups = groups
     session.add(row)
     session.commit()
-    return MockCaseCreate(**{**body.model_dump(), "access": access})
+    return MockCaseCreate(**{**body.model_dump(), "access": access, "groups": groups})
+
+
+@router.get(
+    "/mock-groups",
+    response_model=list[MockGroupMembers],
+    summary="[Admin] Sikkerhedsgrupper i gruppeopslagets testdata",
+)
+def list_mock_groups(session: SessionDep, admin_key: RequireAdminKey) -> list[MockGroupMembers]:
+    rows = session.exec(
+        select(MockSecurityGroupMember).order_by(
+            MockSecurityGroupMember.group_key, MockSecurityGroupMember.az_ident
+        )
+    ).all()
+    groups: dict[str, list[str]] = {}
+    for row in rows:
+        groups.setdefault(row.group_key, []).append(row.az_ident)
+    return [MockGroupMembers(group_key=k, members=v) for k, v in groups.items()]
+
+
+@router.put(
+    "/mock-groups",
+    response_model=MockGroupMembers,
+    summary="[Admin] Opret eller erstat en sikkerhedsgruppe i gruppeopslagets testdata",
+    description="Ændringer slår igennem for en bruger ved næste login.",
+)
+def put_mock_group(
+    body: MockGroupMembers, session: SessionDep, admin_key: RequireAdminKey
+) -> MockGroupMembers:
+    try:
+        key = normalize_group_key(body.group_key)
+        members = sorted({normalize_az_ident(az) for az in body.members})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    session.exec(delete(MockSecurityGroupMember).where(MockSecurityGroupMember.group_key == key))
+    for az in members:
+        session.add(MockSecurityGroupMember(group_key=key, az_ident=az))
+    session.commit()
+    return MockGroupMembers(group_key=key, members=members)
 
 
 @router.get(

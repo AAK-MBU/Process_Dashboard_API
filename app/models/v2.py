@@ -163,9 +163,18 @@ class UserAccessSummary(_Model):
     """``GET /me/access``."""
 
     az_ident: str
+    groups: list[str] = Field(default_factory=list)
     cases: list[CaseRef]
     participant_runs: list[int]
     visible_run_count: int
+
+
+class LoginResult(_Model):
+    """``POST /me/login``: brugerens sikkerhedsgrupper efter et nyt opslag."""
+
+    az_ident: str
+    groups: list[str]
+    group_lookup_failed: bool = False
 
 
 class RunFilterParams(BaseModel):

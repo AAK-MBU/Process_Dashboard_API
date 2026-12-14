@@ -1,9 +1,11 @@
 """Adgangsstyring for API v2: hvilke kørsler og sager et az-ident kan se.
 
-En kørsel er synlig for et az-ident, når mindst én af disse gælder:
+Brugerens principaler er az-identet og de sikkerhedsgrupper, brugeren er medlem af
+(``GroupService``). En kørsel er synlig, når mindst én af disse gælder:
 
-- ``case_access`` har en række med kørslens ``(case_system, case_id)`` og az-identet
-- az-identet står som aktiv deltager på kørslen i ``process_run_participant``
+- ``case_principal`` har en af brugerens principaler på kørslens ``(case_system, case_id)``
+- en af brugerens principaler står som aktiv deltager på kørslen i
+  ``process_run_participant``
 
 Begge betingelser er EXISTS-subqueries på ``process_run``, så filteret ligger i samme
 forespørgsel som kørslerne, og sidevisning og total kun tæller tilladte kørsler.
@@ -19,14 +21,16 @@ from sqlmodel import Session, select
 from app.core.exceptions import ResourceNotFoundError, RunNotFoundError
 from app.models import (
     AccessSource,
-    CaseAccess,
+    CasePrincipal,
     ParticipantCreate,
+    PrincipalType,
     ProcessRun,
     ProcessRunParticipant,
     ProcessStep,
-    normalize_az_ident,
+    normalize_principal,
 )
 from app.models.v2 import CaseRef, RunAccess, UserAccessSummary
+from app.services.group_service import GroupService, UserPrincipals
 
 
 def naive_utc(value: datetime | None) -> datetime | None:
@@ -40,19 +44,37 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def principal_match(type_column, principal_column, principals: UserPrincipals):
+    """Betingelse: rækkens principal er brugerens az-ident eller en af brugerens grupper."""
+    conditions = [and_(type_column == PrincipalType.USER, principal_column == principals.az_ident)]
+    if principals.groups:
+        conditions.append(
+            and_(type_column == PrincipalType.GROUP, principal_column.in_(principals.groups))
+        )
+    return or_(*conditions)
+
+
 class RunAccessService:
     """Opslag i adgangstabellerne og vedligeholdelse af dem."""
 
     def __init__(self, db: Session):
         self.db = db
+        self.groups = GroupService(db)
+
+    def principals(self, az_ident: str) -> UserPrincipals:
+        """Brugerens principaler (az-ident og sikkerhedsgrupper)."""
+        return self.groups.principals(az_ident)
 
     # --- Opslag ---------------------------------------------------------------
 
-    @staticmethod
-    def _active_participant(az_ident: str, now: datetime):
-        """Betingelser for en aktiv deltagerrække for az-identet."""
+    def _active_participant(self, az_ident: str, now: datetime):
+        """Betingelser for en aktiv deltagerrække for en af brugerens principaler."""
         return and_(
-            ProcessRunParticipant.az_ident == az_ident,
+            principal_match(
+                ProcessRunParticipant.principal_type,
+                ProcessRunParticipant.principal,
+                self.principals(az_ident),
+            ),
             or_(
                 ProcessRunParticipant.valid_from.is_(None),
                 ProcessRunParticipant.valid_from <= now,
@@ -63,21 +85,25 @@ class RunAccessService:
             ),
         )
 
-    @staticmethod
-    def case_access_clause(az_ident: str, case_system, case_id):
-        """EXISTS: az-identet har adgang til sagen (kolonner eller værdier)."""
+    def _case_principal_match(self, az_ident: str):
+        return principal_match(
+            CasePrincipal.principal_type, CasePrincipal.principal, self.principals(az_ident)
+        )
+
+    def case_access_clause(self, az_ident: str, case_system, case_id):
+        """EXISTS: en af brugerens principaler står på sagen (kolonner eller værdier)."""
         return (
-            select(CaseAccess.az_ident)
+            select(CasePrincipal.principal)
             .where(
-                CaseAccess.case_system == case_system,
-                CaseAccess.case_id == case_id,
-                CaseAccess.az_ident == az_ident,
+                CasePrincipal.case_system == case_system,
+                CasePrincipal.case_id == case_id,
+                self._case_principal_match(az_ident),
             )
             .exists()
         )
 
     def participant_clause(self, az_ident: str, now: datetime | None = None):
-        """EXISTS: az-identet er aktiv deltager på ``process_run``."""
+        """EXISTS: en af brugerens principaler er aktiv deltager på ``process_run``."""
         return (
             select(ProcessRunParticipant.id)
             .where(
@@ -106,8 +132,13 @@ class RunAccessService:
         return self.db.exec(statement).first() is not None
 
     def has_case_access(self, az_ident: str, case_system: str, case_id: str) -> bool:
-        """Om az-identet har en række i ``case_access`` for sagen."""
-        return self.db.get(CaseAccess, (case_system, case_id, az_ident)) is not None
+        """Om en af brugerens principaler står på sagen i ``case_principal``."""
+        statement = select(CasePrincipal.principal).where(
+            CasePrincipal.case_system == case_system,
+            CasePrincipal.case_id == case_id,
+            self._case_principal_match(az_ident),
+        )
+        return self.db.exec(statement).first() is not None
 
     def can_see_case(self, az_ident: str, case_system: str, case_id: str) -> bool:
         """Sagsadgang, eller aktiv deltager på en (ikke slettet) kørsel på sagen."""
@@ -132,13 +163,13 @@ class RunAccessService:
         case_rows = self.db.exec(
             select(ProcessRun.id)
             .join(
-                CaseAccess,
+                CasePrincipal,
                 and_(
-                    CaseAccess.case_system == ProcessRun.case_system,
-                    CaseAccess.case_id == ProcessRun.case_id,
+                    CasePrincipal.case_system == ProcessRun.case_system,
+                    CasePrincipal.case_id == ProcessRun.case_id,
                 ),
             )
-            .where(ProcessRun.id.in_(ids), CaseAccess.az_ident == az_ident)
+            .where(ProcessRun.id.in_(ids), self._case_principal_match(az_ident))
         ).all()
         for run_id in set(case_rows):
             info[run_id].sources.append(AccessSource.CASE)
@@ -156,11 +187,12 @@ class RunAccessService:
         return info
 
     def summary(self, az_ident: str) -> UserAccessSummary:
-        """Hvad az-identet har adgang til: sager, deltagerkørsler og antal synlige kørsler."""
+        """Hvad az-identet har adgang til: grupper, sager, deltagerkørsler og antal kørsler."""
         cases = self.db.exec(
-            select(CaseAccess.case_system, CaseAccess.case_id)
-            .where(CaseAccess.az_ident == az_ident)
-            .order_by(CaseAccess.case_system, CaseAccess.case_id)
+            select(CasePrincipal.case_system, CasePrincipal.case_id)
+            .where(self._case_principal_match(az_ident))
+            .distinct()
+            .order_by(CasePrincipal.case_system, CasePrincipal.case_id)
         ).all()
         participant_runs = self.db.exec(
             select(ProcessRunParticipant.run_id)
@@ -175,6 +207,7 @@ class RunAccessService:
         ).one()
         return UserAccessSummary(
             az_ident=az_ident,
+            groups=list(self.principals(az_ident).groups),
             cases=[CaseRef(case_system=s, case_id=c) for s, c in cases],
             participant_runs=list(participant_runs),
             visible_run_count=int(visible),
@@ -182,21 +215,38 @@ class RunAccessService:
 
     # --- Vedligeholdelse -------------------------------------------------------
 
-    def store_case_access(self, case_system: str, case_id: str, az_idents: Iterable[str]) -> None:
-        """Gem adgangsrækker for sagen. Eksisterende rækker bevares (idempotent)."""
-        wanted = {normalize_az_ident(az) for az in az_idents}
-        existing = set(
-            self.db.exec(
-                select(CaseAccess.az_ident).where(
-                    CaseAccess.case_system == case_system, CaseAccess.case_id == case_id
+    def replace_case_principals(
+        self, case_system: str, case_id: str, users: Iterable[str], groups: Iterable[str]
+    ) -> None:
+        """Gør sagens rækker i ``case_principal`` lig med ``users`` og ``groups``.
+
+        Rækker, der ikke længere står på sagen, slettes, så fjernet adgang slår igennem.
+        Ændringerne committes.
+        """
+        wanted = {(PrincipalType.USER, normalize_principal(PrincipalType.USER, u)) for u in users}
+        wanted |= {
+            (PrincipalType.GROUP, normalize_principal(PrincipalType.GROUP, g)) for g in groups
+        }
+        existing = {
+            (PrincipalType(row.principal_type), row.principal): row
+            for row in self.db.exec(
+                select(CasePrincipal).where(
+                    CasePrincipal.case_system == case_system, CasePrincipal.case_id == case_id
                 )
             ).all()
-        )
-        missing = wanted - existing
-        if not missing:
-            return
-        for az in sorted(missing):
-            self.db.add(CaseAccess(case_system=case_system, case_id=case_id, az_ident=az))
+        }
+        for key, row in existing.items():
+            if key not in wanted:
+                self.db.delete(row)
+        for principal_type, principal in sorted(wanted - existing.keys()):
+            self.db.add(
+                CasePrincipal(
+                    case_system=case_system,
+                    case_id=case_id,
+                    principal_type=principal_type,
+                    principal=principal,
+                )
+            )
         try:
             self.db.commit()
         except IntegrityError:
@@ -256,11 +306,11 @@ class RunAccessService:
         )
 
     def add_participant(self, run_id: int, data: ParticipantCreate) -> ProcessRunParticipant:
-        """Tilknyt en person til kørslen eller et step i den.
+        """Tilknyt en person eller sikkerhedsgruppe til kørslen eller et step i den.
 
         Raises:
             RunNotFoundError: Hvis kørslen ikke findes
-            ValueError: Ved ugyldigt az-ident, et step fra en anden proces eller en
+            ValueError: Ved en ugyldig principal, et step fra en anden proces eller en
                 periode, hvor valid_to ikke ligger efter valid_from
         """
         run = self._get_run(run_id)
@@ -272,9 +322,11 @@ class RunAccessService:
         valid_to = naive_utc(data.valid_to)
         if valid_from and valid_to and valid_to <= valid_from:
             raise ValueError("valid_to must be after valid_from")
+        principal = normalize_principal(data.principal_type, data.principal)
         row = ProcessRunParticipant(
             run_id=run_id,
-            az_ident=normalize_az_ident(data.az_ident),
+            principal_type=data.principal_type,
+            principal=principal,
             step_id=data.step_id,
             access=data.access,
             valid_from=valid_from,
@@ -294,39 +346,62 @@ class RunAccessService:
         self.db.delete(row)
         self.db.commit()
 
-    def list_case_access(
-        self, az_ident: str | None = None, case_system: str | None = None
-    ) -> list[CaseAccess]:
-        """Rækker i ``case_access``, eventuelt kun for ét az-ident og/eller sagssystem."""
-        statement = select(CaseAccess)
-        if az_ident:
-            statement = statement.where(CaseAccess.az_ident == normalize_az_ident(az_ident))
+    def list_case_principals(
+        self,
+        case_system: str | None = None,
+        case_id: str | None = None,
+        principal: str | None = None,
+    ) -> list[CasePrincipal]:
+        """Rækker i ``case_principal``, eventuelt kun for ét sagssystem, én sag eller én
+        principal (az-ident eller gruppenøgle, sammenlignes uden casing for az-idents)."""
+        statement = select(CasePrincipal)
         if case_system:
-            statement = statement.where(CaseAccess.case_system == case_system)
+            statement = statement.where(CasePrincipal.case_system == case_system)
+        if case_id:
+            statement = statement.where(CasePrincipal.case_id == case_id)
+        if principal and principal.strip():
+            value = principal.strip()
+            statement = statement.where(CasePrincipal.principal.in_(sorted({value, value.lower()})))
         statement = statement.order_by(
-            CaseAccess.az_ident, CaseAccess.case_system, CaseAccess.case_id
+            CasePrincipal.case_system,
+            CasePrincipal.case_id,
+            CasePrincipal.principal_type,
+            CasePrincipal.principal,
         )
         return list(self.db.exec(statement).all())
 
-    def add_case_access(self, case_system: str, case_id: str, az_ident: str) -> CaseAccess:
-        """Giv az-identet adgang til sagen. Findes rækken, returneres den uændret."""
-        key = (case_system.strip(), case_id.strip(), normalize_az_ident(az_ident))
-        if not key[0] or not key[1]:
+    @staticmethod
+    def _principal_key(
+        case_system: str, case_id: str, principal_type: PrincipalType, principal: str
+    ) -> tuple[str, str, PrincipalType, str]:
+        system, key = case_system.strip(), case_id.strip()
+        if not system or not key:
             raise ValueError("case_system and case_id cannot be empty")
-        row = self.db.get(CaseAccess, key)
+        return system, key, principal_type, normalize_principal(principal_type, principal)
+
+    def add_case_principal(
+        self, case_system: str, case_id: str, principal_type: PrincipalType, principal: str
+    ) -> CasePrincipal:
+        """Giv principalen adgang til sagen. Findes rækken, returneres den uændret."""
+        key = self._principal_key(case_system, case_id, principal_type, principal)
+        row = self.db.get(CasePrincipal, key)
         if row:
             return row
-        row = CaseAccess(case_system=key[0], case_id=key[1], az_ident=key[2])
+        row = CasePrincipal(
+            case_system=key[0], case_id=key[1], principal_type=key[2], principal=key[3]
+        )
         self.db.add(row)
         self.db.commit()
         self.db.refresh(row)
         return row
 
-    def remove_case_access(self, case_system: str, case_id: str, az_ident: str) -> None:
-        """Fjern az-identets adgang til sagen."""
-        key = (case_system.strip(), case_id.strip(), normalize_az_ident(az_ident))
-        row = self.db.get(CaseAccess, key)
+    def remove_case_principal(
+        self, case_system: str, case_id: str, principal_type: PrincipalType, principal: str
+    ) -> None:
+        """Fjern principalens adgang til sagen."""
+        key = self._principal_key(case_system, case_id, principal_type, principal)
+        row = self.db.get(CasePrincipal, key)
         if not row:
-            raise ResourceNotFoundError("Case access", "/".join(key))
+            raise ResourceNotFoundError("Case principal", "/".join(str(k) for k in key))
         self.db.delete(row)
         self.db.commit()

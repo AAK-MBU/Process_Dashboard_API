@@ -1,14 +1,26 @@
-"""Sager i API v2: sagslisten, sagssiden og start af workflows (kontraktens afsnit 4–5)."""
+"""Sager i API v2: sagslisten, sagssiden og start af workflows (kontraktens afsnit 4–5).
+
+Sagens principaler (sagsbehandler, personer og sikkerhedsgrupper) hentes igen i
+sagssystemet, når sagen eller en kørsel på den tilgås (``sync_principals``), så ændret
+adgang i sagssystemet slår igennem. Lister bruger de gemte principaler.
+"""
 
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
-from app.integrations.case_system import CaseNotFound, get_case_system
+from app.core.config import settings
+from app.integrations.case_system import (
+    CaseNotFound,
+    CasePrincipals,
+    CaseSystem,
+    CaseSystemError,
+    get_case_system,
+)
 from app.integrations.spiff import SpiffClient
 from app.models import Case, Process, ProcessRun, StepRunStatus, WorkflowType
 from app.models.v2 import CaseV2, WorkflowTypePublic
@@ -17,6 +29,10 @@ from app.services.run_service import ProcessRunService, _escape_like, _parse_sta
 from app.services.v2_runs import live_steps, step_meta
 
 logger = logging.getLogger(__name__)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class CaseAccessDenied(Exception):
@@ -134,11 +150,11 @@ class CaseService:
     # --- PUT /cases/{case_system}/{case_ref} ------------------------------------------------
 
     def open_case(self, case_system: str, case_ref: str, az_ident: str) -> Case:
-        """Find eller opret sagen og tjek adgang (kontraktens afsnit 5).
+        """Find eller opret sagen, hent dens principaler og tjek adgang (kontraktens afsnit 5).
 
         Raises:
             CaseAccessDenied: Ukendt sagssystem/sag, eller brugeren har ikke adgang
-            CaseSystemError: Sagssystemet fejlede
+            CaseSystemError: Sagssystemet fejlede for en sag, API'et ikke kender
         """
         system = get_case_system(case_system, self.db)
         if system is None:
@@ -150,21 +166,72 @@ class CaseService:
 
         case = self._find_case(case_system, case_id)
         if case is not None:
+            self.sync_principals(case, system)
             if not self.access.can_see_case(az_ident, case_system, case_id):
                 raise CaseAccessDenied()
             return case
 
-        # Ukendt sag: hent adgang og sagsdata fra sagssystemet. Har brugeren ikke adgang,
-        # gemmes intet.
+        # Ukendt sag: hent principaler og sagsdata fra sagssystemet. Har brugeren ikke
+        # adgang, gemmes intet.
         try:
-            allowed = system.client.get_access(case_id)
+            principals = system.client.get_principals(case_id)
             data = system.client.get_case(case_id)
         except CaseNotFound as e:
             raise CaseAccessDenied() from e
-        if az_ident not in allowed and not self.access.can_see_case(az_ident, case_system, case_id):
+        if not self._covers(az_ident, principals) and not self.access.can_see_case(
+            az_ident, case_system, case_id
+        ):
             raise CaseAccessDenied()
-        self.access.store_case_access(case_system, case_id, allowed)
+        self.access.replace_case_principals(
+            case_system, case_id, principals.users, principals.groups
+        )
         return self._create_case(case_system, case_id, data.case_number, data.enhed, az_ident)
+
+    def _covers(self, az_ident: str, principals: CasePrincipals) -> bool:
+        """Om brugerens az-ident eller en af brugerens grupper står blandt principalerne."""
+        mine = self.access.principals(az_ident)
+        return az_ident in principals.users or bool(principals.groups & set(mine.groups))
+
+    def sync_principals(self, case: Case, system: CaseSystem | None = None) -> None:
+        """Hent sagens principaler i sagssystemet igen, hvis de gemte er for gamle.
+
+        Er sagen væk i sagssystemet, fjernes alle principaler (ingen sagsadgang). Fejler
+        sagssystemet, beholdes de gemte principaler, og fejlen logges.
+        """
+        max_age = settings.CASE_PRINCIPALS_MAX_AGE_SECONDS
+        now = _now()
+        if (
+            max_age > 0
+            and case.principals_synced_at is not None
+            and now - case.principals_synced_at < timedelta(seconds=max_age)
+        ):
+            return
+        system = system or get_case_system(case.case_system, self.db)
+        if system is None:
+            return
+        try:
+            principals = system.client.get_principals(case.case_id)
+        except CaseNotFound:
+            principals = CasePrincipals(frozenset(), frozenset())
+        except CaseSystemError as e:
+            logger.warning("Case principals not refreshed (case system error): %s", e)
+            return
+        self.access.replace_case_principals(
+            case.case_system, case.case_id, principals.users, principals.groups
+        )
+        case.principals_synced_at = now
+        self.db.add(case)
+        self.db.commit()
+
+    def sync_run_case(self, run_id: int) -> None:
+        """Hent principalerne for kørslens sag igen (se ``sync_principals``), hvis API'et
+        kender sagen."""
+        run = self.db.get(ProcessRun, run_id)
+        if run is None or not run.case_system or not run.case_id:
+            return
+        case = self._find_case(run.case_system, run.case_id)
+        if case is not None:
+            self.sync_principals(case)
 
     def _find_case(self, case_system: str, case_id: str) -> Case | None:
         return self.db.exec(
@@ -186,6 +253,7 @@ class CaseService:
             case_number=case_number,
             enhed=enhed,
             created_by=az_ident,
+            principals_synced_at=_now(),
         )
         self.db.add(case)
         try:
@@ -229,7 +297,10 @@ class CaseService:
             SpiffError: Spiff fejlede
         """
         case = self._find_case(case_system, case_id)
-        if case is None or not self.access.can_see_case(az_ident, case_system, case_id):
+        if case is None:
+            raise CaseAccessDenied()
+        self.sync_principals(case)
+        if not self.access.can_see_case(az_ident, case_system, case_id):
             raise CaseAccessDenied()
         workflow = self.db.get(WorkflowType, workflow_key)
         if workflow is None or workflow.case_system != case_system:

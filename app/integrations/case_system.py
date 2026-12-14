@@ -1,7 +1,9 @@
 """Sagssystemer bag sagssiden i API v2 (kontraktens afsnit 5).
 
 Hvert sagssystem har en ``CaseResolver``, der oversætter en reference fra URL'en til
-sagens nøgle (``case_id``), og en ``CaseSystemClient``, der henter sagsdata og adgang.
+sagens nøgle (``case_id``), og en ``CaseSystemClient``, der henter sagsdata og sagens
+principaler: sagsbehandleren og personerne i sagens sikkerhedssæt (az-idents) og
+sikkerhedsgrupperne i sættet (gruppenøgler).
 
 I første del svarer SBSYS-klienten med testdata fra tabellen ``mock_case_system_case``
 (``TestDataCaseSystemClient``), som demo-seedet fylder.
@@ -13,7 +15,7 @@ from dataclasses import dataclass
 from sqlmodel import Session, select
 
 from app.core.config import settings
-from app.models import MockCaseSystemCase, normalize_az_ident
+from app.models import MockCaseSystemCase, normalize_az_ident, normalize_group_key
 from app.models.access import json_list
 
 
@@ -23,6 +25,14 @@ class CaseData:
     case_number: str | None
     enhed: str | None
     title: str | None = None
+
+
+@dataclass(frozen=True)
+class CasePrincipals:
+    """Sagens principaler i sagssystemet."""
+
+    users: frozenset[str]
+    groups: frozenset[str]
 
 
 class CaseSystemError(Exception):
@@ -45,8 +55,11 @@ class CaseSystemClient(ABC):
         """Sagens nøgle ud fra sagsnummeret. Raises CaseNotFound, CaseSystemError."""
 
     @abstractmethod
-    def get_access(self, case_id: str) -> list[str]:
-        """az-idents (små bogstaver) med adgang til sagen. Raises CaseNotFound, CaseSystemError."""
+    def get_principals(self, case_id: str) -> CasePrincipals:
+        """Sagsbehandler og personer (az-idents, små bogstaver) og sikkerhedsgrupper på sagen.
+
+        Raises CaseNotFound, CaseSystemError.
+        """
 
 
 class TestDataCaseSystemClient(CaseSystemClient):
@@ -79,8 +92,12 @@ class TestDataCaseSystemClient(CaseSystemClient):
             raise CaseNotFound(case_number)
         return row.case_id
 
-    def get_access(self, case_id: str) -> list[str]:
-        return sorted({normalize_az_ident(az) for az in json_list(self._row(case_id).access)})
+    def get_principals(self, case_id: str) -> CasePrincipals:
+        row = self._row(case_id)
+        return CasePrincipals(
+            users=frozenset(normalize_az_ident(az) for az in json_list(row.access)),
+            groups=frozenset(normalize_group_key(g) for g in json_list(row.groups)),
+        )
 
 
 class CaseResolver(ABC):

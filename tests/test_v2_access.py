@@ -36,9 +36,13 @@ def test_case_access(client, user, world):
 
 def test_case_access_is_per_case_system(client, user, world, session):
     run = world.run("e1", case="S-1")
-    from app.models import CaseAccess
+    from app.models import CasePrincipal, PrincipalType
 
-    session.add(CaseAccess(case_system="other", case_id="S-1", az_ident="az1"))
+    session.add(
+        CasePrincipal(
+            case_system="other", case_id="S-1", principal_type=PrincipalType.USER, principal="az1"
+        )
+    )
     session.commit()
     assert _ids(client.get(OVERVIEW, headers=user("az1"))) == set()
     world.case_access("az1", "S-1")
@@ -123,6 +127,7 @@ def test_me_access(client, user, world):
     body = client.get("/api/v2/me/access", headers=user("az1")).json()
     assert body == {
         "az_ident": "az1",
+        "groups": [],
         "cases": [
             {"case_system": "sbsys", "case_id": "S-1"},
             {"case_system": "sbsys", "case_id": "S-9"},

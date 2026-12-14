@@ -1,19 +1,24 @@
 """Tabeller for sager og adgangsstyring i API v2.
 
 En kørsel hører til en sag via ``process_run.case_system`` og ``process_run.case_id``.
-To tabeller afgør, hvilke kørsler en bruger (identificeret ved az-ident) kan se:
+Adgang gives til *principaler*: en person (``user``, et az-ident) eller en
+sikkerhedsgruppe (``group``, gruppens nøgle). En bruger dækker sit eget az-ident og
+de sikkerhedsgrupper, brugeren er medlem af.
 
-- ``case_access``: én række pr. (sagssystem, sag, az-ident), som har adgang til sagen
-  i sagssystemet. Rækkerne hentes fra sagssystemets klient, første gang sagen åbnes.
-- ``process_run_participant``: personer, der er tilknyttet en kørsel eller et bestemt
-  step i den, uanset sagsadgang.
+- ``case_principal``: sagens principaler i sagssystemet, dvs. sagsbehandleren, personer
+  i sagens sikkerhedssæt og sikkerhedsgrupperne i det. Hentes fra sagssystemets klient,
+  når sagen eller en kørsel på den tilgås.
+- ``process_run_participant``: principaler med direkte adgang til en kørsel eller et
+  bestemt step i den, uanset sagsadgang.
+- ``user_group_cache``: brugerens sikkerhedsgrupper, som de blev slået op ved seneste
+  login. Medlemskab af grupperne gemmes ikke andre steder.
 
-En kørsel er synlig, når brugeren har adgang til kørslens sag ELLER står som aktiv
-deltager på kørslen. En kørsel uden sag kan kun ses via deltagertabellen.
+En kørsel er synlig, når en af brugerens principaler står på kørslens sag ELLER som
+aktiv deltager på kørslen. En kørsel uden sag kan kun ses via deltagertabellen.
 
 ``case`` holder de sager, API'et kender, med sagsnummer og enhed. ``workflow_type``
-holder de workflows, der kan startes på en sag. ``mock_case_system_case`` er testdata
-for sagssystemets klient (``TestDataCaseSystemClient``).
+holder de workflows, der kan startes på en sag. ``mock_case_system_case`` og
+``mock_security_group_member`` er testdata for sagssystemets klient og gruppeopslaget.
 """
 
 import re
@@ -32,6 +37,7 @@ from app.utils.datetime_utils import utc_now
 # Et az-ident er bogstaver og cifre (fx az12345). Punktum, bindestreg og underscore
 # tillades, så testbrugere og servicekonti kan bruge samme felt.
 _AZ_IDENT = re.compile(r"^[A-Za-z0-9._-]{1,50}$")
+_GROUP_KEY_MAX = 100
 
 
 def normalize_az_ident(value: str) -> str:
@@ -49,6 +55,36 @@ def normalize_az_ident(value: str) -> str:
     return cleaned.lower()
 
 
+def normalize_group_key(value: str | int) -> str:
+    """Trim en sikkerhedsgruppes nøgle. Nøglen sammenlignes præcist (ingen casing-ændring).
+
+    Raises:
+        ValueError: Hvis nøglen er tom eller længere end 100 tegn
+    """
+    cleaned = str(value if value is not None else "").strip()
+    if not cleaned or len(cleaned) > _GROUP_KEY_MAX:
+        raise ValueError("Invalid group key: use 1-100 characters")
+    return cleaned
+
+
+class PrincipalType(str, Enum):
+    """Hvem en adgangsrække gælder for."""
+
+    USER = "user"
+    GROUP = "group"
+
+
+def normalize_principal(principal_type: "PrincipalType | str", principal: str | int) -> str:
+    """Normalisér en principal efter typen: az-ident med små bogstaver eller gruppenøgle.
+
+    Raises:
+        ValueError: Ved en ugyldig værdi for typen
+    """
+    if PrincipalType(principal_type) == PrincipalType.USER:
+        return normalize_az_ident(str(principal))
+    return normalize_group_key(principal)
+
+
 class ParticipantAccess(str, Enum):
     """Hvad en deltager må på kørslen eller steppet."""
 
@@ -63,13 +99,36 @@ class AccessSource(str, Enum):
     PARTICIPANT = "participant"
 
 
-class CaseAccess(SQLModel, table=True):
-    """Brugeren med ``az_ident`` har adgang til sagen i sagssystemet."""
+_PRINCIPAL_TYPE = SAEnum(PrincipalType, length=10, values_callable=lambda e: [m.value for m in e])
 
-    __tablename__ = "case_access"
+
+class CasePrincipal(SQLModel, table=True):
+    """En principal med adgang til sagen i sagssystemet (person eller sikkerhedsgruppe)."""
+
+    __tablename__ = "case_principal"
 
     case_system: str = Field(max_length=50, primary_key=True)
     case_id: str = Field(max_length=100, primary_key=True)
+    principal_type: PrincipalType = Field(primary_key=True, sa_type=_PRINCIPAL_TYPE)
+    principal: str = Field(max_length=100, primary_key=True, index=True)
+
+
+class UserGroupCache(SQLModel, table=True):
+    """Brugerens sikkerhedsgrupper fra seneste opslag (login)."""
+
+    __tablename__ = "user_group_cache"
+
+    az_ident: str = Field(max_length=50, primary_key=True)
+    groups: list[str] | None = Field(default=None, sa_column=Column(UnicodeJSON, nullable=True))
+    fetched_at: datetime = Field(nullable=False)
+
+
+class MockSecurityGroupMember(SQLModel, table=True):
+    """Testdata for gruppeopslaget: az-identet er medlem af sikkerhedsgruppen."""
+
+    __tablename__ = "mock_security_group_member"
+
+    group_key: str = Field(max_length=100, primary_key=True)
     az_ident: str = Field(max_length=50, primary_key=True, index=True)
 
 
@@ -86,6 +145,9 @@ class Case(SQLModel, table=True):
     enhed: str | None = Field(default=None, max_length=255, index=True)
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
     created_by: str | None = Field(default=None, max_length=50)
+    principals_synced_at: datetime | None = Field(
+        default=None, description="Hvornår sagens principaler sidst blev hentet i sagssystemet"
+    )
 
 
 class WorkflowType(SQLModel, table=True):
@@ -118,12 +180,18 @@ class MockCaseSystemCase(SQLModel, table=True):
     access: list[str] | None = Field(
         default=None,
         sa_column=Column(UnicodeJSON, nullable=True),
-        description="az-idents med adgang til sagen",
+        description="az-idents på sagen (sagsbehandler og personer i sikkerhedssættet)",
+    )
+    groups: list[str] | None = Field(
+        default=None,
+        sa_column=Column(UnicodeJSON, nullable=True),
+        description="Sikkerhedsgrupper i sagens sikkerhedssæt",
     )
 
 
 class ProcessRunParticipant(TimestampsMixin, table=True):
-    """En person tilknyttet en kørsel, eventuelt kun et bestemt step i den.
+    """En principal (person eller sikkerhedsgruppe) tilknyttet en kørsel, eventuelt kun
+    et bestemt step i den.
 
     ``step_id`` er ``None``, når deltageren er tilknyttet hele kørslen. Rækken giver
     kun adgang i perioden ``valid_from``–``valid_to``; tomme grænser er åbne. Tiderne
@@ -134,7 +202,8 @@ class ProcessRunParticipant(TimestampsMixin, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     run_id: int = Field(foreign_key="process_run.id", index=True)
-    az_ident: str = Field(max_length=50, index=True)
+    principal_type: PrincipalType = Field(default=PrincipalType.USER, sa_type=_PRINCIPAL_TYPE)
+    principal: str = Field(max_length=100, index=True)
     step_id: int | None = Field(default=None, foreign_key="process_step.id")
     access: ParticipantAccess = Field(
         default=ParticipantAccess.VIEW, sa_type=SAEnum(ParticipantAccess, length=10)
@@ -163,9 +232,12 @@ class RunCasePublic(SQLModel):
 
 
 class ParticipantCreate(SQLModel):
-    """Body til at tilknytte en person til en kørsel eller et step."""
+    """Body til at tilknytte en person eller sikkerhedsgruppe til en kørsel eller et step."""
 
-    az_ident: str = Field(min_length=1, max_length=50)
+    principal_type: PrincipalType = PrincipalType.USER
+    principal: str = Field(
+        min_length=1, max_length=100, description="az-ident (user) eller gruppenøgle (group)"
+    )
     step_id: int | None = Field(
         default=None, description="Step (process_step.id) personen er tildelt; tom = hele kørslen"
     )
@@ -180,7 +252,8 @@ class ParticipantPublic(SQLModel):
 
     id: int
     run_id: int
-    az_ident: str
+    principal_type: PrincipalType
+    principal: str
     step_id: int | None
     access: ParticipantAccess
     valid_from: datetime | None
@@ -189,12 +262,20 @@ class ParticipantPublic(SQLModel):
     created_at: datetime
 
 
-class CaseAccessRow(SQLModel):
-    """En række i ``case_access``."""
+class CasePrincipalRow(SQLModel):
+    """En række i ``case_principal``."""
 
     case_system: str = Field(min_length=1, max_length=50)
     case_id: str = Field(min_length=1, max_length=100)
-    az_ident: str = Field(min_length=1, max_length=50)
+    principal_type: PrincipalType = PrincipalType.USER
+    principal: str = Field(min_length=1, max_length=100)
+
+
+class MockGroupMembers(SQLModel):
+    """En sikkerhedsgruppe og dens medlemmer i gruppeopslagets testdata."""
+
+    group_key: str = Field(min_length=1, max_length=100)
+    members: list[str] = Field(default_factory=list, description="az-idents")
 
 
 class MockCaseCreate(SQLModel):
@@ -205,7 +286,8 @@ class MockCaseCreate(SQLModel):
     case_number: str = Field(min_length=1, max_length=100)
     enhed: str | None = None
     title: str | None = None
-    access: list[str] = Field(default_factory=list)
+    access: list[str] = Field(default_factory=list, description="az-idents på sagen")
+    groups: list[str] = Field(default_factory=list, description="Sikkerhedsgrupper på sagen")
 
 
 class WorkflowTypeCreate(SQLModel):
