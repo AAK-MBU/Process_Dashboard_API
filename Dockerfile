@@ -73,6 +73,8 @@ USER appuser
 
 # Expose port
 EXPOSE 8000
+# Spiff event stream listener (only when SPIFF_EVENTS_ENABLED=true)
+EXPOSE 9020
 
 # Add health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
@@ -80,7 +82,7 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
 
 # Add metadata labels
 LABEL maintainer="AAK-MBU" \
-      version="2.18.0" \
+      version="2.19.0" \
       description="Process Dashboard API"
 
 # Use exec form for proper signal handling

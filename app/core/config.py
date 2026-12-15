@@ -106,6 +106,24 @@ class Settings(BaseSettings):
     # every night at this local time (Europe/Copenhagen), like the BFF's session cookie.
     GROUP_CACHE_DAILY_EXPIRY: str = Field(default="00:00", pattern=r"^\d{2}:\d{2}$")
 
+    # Spiff Arena event stream (TCP listener, see app/integrations/spiff_events.py)
+    SPIFF_EVENTS_ENABLED: bool = Field(
+        default=False,
+        description="Start the TCP listener for Spiff's event stream with the API",
+    )
+    SPIFF_EVENTS_HOST: str = Field(default="0.0.0.0", description="Address the listener binds")
+    SPIFF_EVENTS_PORT: int = Field(default=9020, description="TCP port of the listener")
+    SPIFF_EVENTS_ALLOWED_HOSTS: list[str] = Field(
+        default=[],
+        description="Host names or IPs allowed to connect (JSON array); empty allows all",
+    )
+    SPIFF_EVENTS_BUFFER_SIZE: int = Field(
+        default=2000, description="Events kept in memory for the admin endpoint"
+    )
+    SPIFF_EVENTS_CAPTURE_FILE: str | None = Field(
+        default=None, description="Optional JSONL file every received event is appended to"
+    )
+
 
 # Global settings instance
 settings = Settings()

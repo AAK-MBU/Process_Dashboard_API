@@ -1,6 +1,9 @@
 """Admin endpoints for data retention and cleanup operations."""
 
-from fastapi import APIRouter, Query
+from dataclasses import asdict
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from app.api.dependencies import RequireAdminKey
 from app.db.database import SessionDep
@@ -58,3 +61,52 @@ def get_cleanup_stats(
         runs_due_for_neutralization=len(due_runs),
         sample_run_ids=[run.id for run in due_runs if run.id],
     )
+
+
+def _spiff_event_store(request: Request):
+    """Returnerer Spiff-lytterens buffer eller svarer 404, når lytteren er slået fra."""
+    store = getattr(request.app.state, "spiff_events", None)
+    if store is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Spiff event listener is disabled (SPIFF_EVENTS_ENABLED=false)",
+        )
+    return store
+
+
+@router.get(
+    "/spiff-events",
+    summary="Recent Spiff events",
+    description=(
+        "Events received from Spiff Arena's event stream since the API started, oldest first. "
+        "404 when the listener is disabled."
+    ),
+)
+def list_spiff_events(
+    *,
+    request: Request,
+    admin_key: RequireAdminKey,
+    process_instance_id: str | None = Query(None, description="Only this Spiff instance"),
+    after_seq: int = Query(0, ge=0, description="Only events with seq above this"),
+    limit: int = Query(500, ge=1, le=5000, description="Max events (newest win)"),
+    include_raw: bool = Query(False, description="Include the event as Spiff sent it"),
+) -> dict[str, Any]:
+    """Returnerer lytterens tællere og de gemte hændelser fra ringbufferen."""
+    store = _spiff_event_store(request)
+    events = store.query(
+        process_instance_id=process_instance_id,
+        after_seq=after_seq,
+        limit=limit,
+        include_raw=include_raw,
+    )
+    return {"listener": asdict(store.stats), "count": len(events), "events": events}
+
+
+@router.delete(
+    "/spiff-events",
+    summary="Clear the Spiff event buffer",
+    description="Empties the in-memory buffer. The capture file, if any, is left as it is.",
+)
+def clear_spiff_events(*, request: Request, admin_key: RequireAdminKey) -> dict[str, int]:
+    """Tømmer ringbufferen og returnerer antallet af fjernede hændelser."""
+    return {"removed": _spiff_event_store(request).clear()}
