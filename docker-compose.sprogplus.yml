@@ -35,7 +35,7 @@ services:
       GROUP_DIRECTORY_CLIENT: testdata
       SPIFF_URL: ${SPIFF_URL:?SPIFF_URL skal sættes, fx https://mbu-workflow-dev.adm.aarhuskommune.dk/api}
       SPIFF_API_KEY: ${SPIFF_API_KEY:?SPIFF_API_KEY skal sættes}
-      SPIFF_SERVICE_ACCOUNT: ${SPIFF_SERVICE_ACCOUNT:-procesoverblik_api}
+      SPIFF_SERVICE_ACCOUNT: ${SPIFF_SERVICE_ACCOUNT:-procesoverblik_api@bootstrap}
       WORKFLOW_APP_URL: ${WORKFLOW_APP_URL:-}
     volumes:
       - sprogplus-data:/data

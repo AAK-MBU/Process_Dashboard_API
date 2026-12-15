@@ -88,7 +88,7 @@ class Settings(BaseSettings):
     SPIFF_TIMEOUT_SECONDS: float = Field(default=10.0)
     # Sent to Spiff in every start message: the service account's user name (models put it
     # in lane_owners next to the chosen person) and the Workflow app's base URL (for links).
-    SPIFF_SERVICE_ACCOUNT: str = Field(default="procesoverblik_api")
+    SPIFF_SERVICE_ACCOUNT: str = Field(default="procesoverblik_api@bootstrap")
     WORKFLOW_APP_URL: str | None = Field(default=None)
 
     # Case systems. SBSYS_CASE_REF_KIND decides what {case_ref} in PUT /cases/sbsys/{case_ref}
