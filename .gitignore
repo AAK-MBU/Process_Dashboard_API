@@ -211,3 +211,6 @@ documentation/
 test/
 tests/
 scripts/
+
+# Sprog+-test mod Spiff (docker-compose.sprogplus.yml)
+.env.sprogplus
