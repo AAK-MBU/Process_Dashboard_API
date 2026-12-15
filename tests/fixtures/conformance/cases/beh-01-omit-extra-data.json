@@ -1,0 +1,37 @@
+{
+  "id": "beh-01-omit-extra-data",
+  "description": "Felter, der ikke står i schemaet, sendes ikke tilbage (omitExtraData).",
+  "operation": "omitExtraData",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "initialer": {
+        "type": "string"
+      },
+      "vaerge": {
+        "type": "object",
+        "properties": {
+          "navn": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "formData": {
+    "initialer": "ABC",
+    "cpr": "0101141234",
+    "vaerge": {
+      "navn": "Hans",
+      "noter": "x"
+    }
+  },
+  "expected": {
+    "formData": {
+      "initialer": "ABC",
+      "vaerge": {
+        "navn": "Hans"
+      }
+    }
+  }
+}

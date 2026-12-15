@@ -1,0 +1,37 @@
+{
+  "id": "ext-03-minimumdate-today",
+  "description": "minimumDate: \"today\". I dag er sat til 2026-11-01 i casen.",
+  "extensions": true,
+  "today": "2026-11-01",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "start": {
+        "type": "string",
+        "format": "date",
+        "minimumDate": "today"
+      },
+      "ok": {
+        "type": "string",
+        "format": "date",
+        "minimumDate": "today"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "start": "2026-10-31",
+    "ok": "2026-11-01"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "start": [
+        {
+          "keyword": "custom",
+          "message": "must be today or after"
+        }
+      ]
+    }
+  }
+}

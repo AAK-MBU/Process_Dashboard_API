@@ -1,0 +1,37 @@
+{
+  "id": "std-27-format-minmax-date",
+  "description": "Faste datogrænser med formatMinimum og formatMaximum (ajv-formats, som Spiffs validator har slået til).",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "slut": {
+        "type": "string",
+        "format": "date",
+        "formatMinimum": "2026-01-01",
+        "formatMaximum": "2028-12-31"
+      },
+      "ok": {
+        "type": "string",
+        "format": "date",
+        "formatMinimum": "2026-01-01",
+        "formatMaximum": "2028-12-31"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "slut": "2029-03-01",
+    "ok": "2027-06-30"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "slut": [
+        {
+          "keyword": "formatMaximum",
+          "message": "should be <= 2028-12-31"
+        }
+      ]
+    }
+  }
+}

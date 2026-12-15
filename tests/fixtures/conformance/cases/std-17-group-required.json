@@ -1,0 +1,40 @@
+{
+  "id": "std-17-group-required",
+  "description": "Gruppe (object) med obligatorisk felt. Fejlen ligger på vaerge.navn.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "vaerge": {
+        "type": "object",
+        "required": [
+          "navn"
+        ],
+        "properties": {
+          "navn": {
+            "type": "string"
+          },
+          "telefon": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "vaerge": {
+      "telefon": "12345678"
+    }
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "vaerge.navn": [
+        {
+          "keyword": "required",
+          "message": "must have required property 'navn'"
+        }
+      ]
+    }
+  }
+}

@@ -1,5 +1,28 @@
 """Database models and schemas for the Process Dashboard API."""
 
+from app.models.access import (
+    AccessSource,
+    Case,
+    CasePrincipal,
+    CasePrincipalRow,
+    MockCaseCreate,
+    MockCaseSystemCase,
+    MockGroupMembers,
+    MockSecurityGroupMember,
+    ParticipantAccess,
+    ParticipantCreate,
+    ParticipantPublic,
+    PrincipalType,
+    ProcessRunParticipant,
+    RunCasePublic,
+    RunCaseSet,
+    UserGroupCache,
+    WorkflowType,
+    WorkflowTypeCreate,
+    normalize_az_ident,
+    normalize_group_key,
+    normalize_principal,
+)
 from app.models.api_key import (
     ApiKey,
     ApiKeyBase,
@@ -41,6 +64,28 @@ from app.models.retention import (
 from app.models.search import MatchedField
 
 __all__ = [
+    # Access (v2)
+    "AccessSource",
+    "Case",
+    "CasePrincipal",
+    "CasePrincipalRow",
+    "MockCaseCreate",
+    "MockCaseSystemCase",
+    "MockGroupMembers",
+    "MockSecurityGroupMember",
+    "ParticipantAccess",
+    "ParticipantCreate",
+    "ParticipantPublic",
+    "PrincipalType",
+    "ProcessRunParticipant",
+    "RunCasePublic",
+    "RunCaseSet",
+    "UserGroupCache",
+    "WorkflowType",
+    "WorkflowTypeCreate",
+    "normalize_az_ident",
+    "normalize_group_key",
+    "normalize_principal",
     # Audit Log
     "AuditLog",
     "AuditLogPublic",

@@ -41,8 +41,17 @@ engine = create_engine(
 
 
 def create_db_and_tables() -> None:
-    """Create all database tables."""
-    SQLModel.metadata.create_all(engine)
+    """Create missing tables (not columns or indexes) unless DB_CREATE_ALL is off.
+
+    Schema changes ship as Alembic migrations (``alembic upgrade head``).
+    """
+    if settings.DB_CREATE_ALL:
+        SQLModel.metadata.create_all(engine)
+
+
+def dialect_name() -> str:
+    """Name of the engine's dialect, e.g. ``mssql`` or ``sqlite``."""
+    return engine.dialect.name
 
 
 def get_session() -> Generator[Session, None, None]:

@@ -90,6 +90,10 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
         finally:
             # Always log
             duration_ms = (time.time() - start_time) * 1000
+            # API v2 puts the verified az-ident (the assertion's sub) here.
+            verified_user = getattr(request.state, "audit_user", None)
+            if verified_user:
+                user_email = verified_user
 
             try:
                 self._log_to_database(

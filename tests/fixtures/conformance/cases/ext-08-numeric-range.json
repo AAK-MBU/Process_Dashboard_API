@@ -1,0 +1,46 @@
+{
+  "id": "ext-08-numeric-range",
+  "description": "numeric-range: minimum/maximum står på objektet, og min må ikke være større end max.",
+  "extensions": true,
+  "today": "2026-11-01",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "egenbetaling": {
+        "type": "object",
+        "minimum": 0,
+        "maximum": 10000,
+        "properties": {
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          }
+        }
+      }
+    }
+  },
+  "uiSchema": {
+    "egenbetaling": {
+      "ui:field": "numeric-range"
+    }
+  },
+  "formData": {
+    "egenbetaling": {
+      "min": 5000,
+      "max": 20000
+    }
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "egenbetaling": [
+        {
+          "keyword": "custom",
+          "message": "must have max less than or equal to 10000"
+        }
+      ]
+    }
+  }
+}

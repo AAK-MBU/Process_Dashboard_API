@@ -1,0 +1,33 @@
+{
+  "id": "std-25-errormessage-required",
+  "description": "errorMessage for et manglende obligatorisk felt sættes på objektet.",
+  "schema": {
+    "type": "object",
+    "required": [
+      "navn"
+    ],
+    "properties": {
+      "navn": {
+        "type": "string"
+      }
+    },
+    "errorMessage": {
+      "required": {
+        "navn": "Skriv navnet på værgen"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {},
+  "expected": {
+    "valid": false,
+    "errors": {
+      "(root)": [
+        {
+          "keyword": "errorMessage",
+          "message": "Skriv navnet på værgen"
+        }
+      ]
+    }
+  }
+}

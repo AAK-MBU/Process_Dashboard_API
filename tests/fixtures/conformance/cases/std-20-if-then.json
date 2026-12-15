@@ -1,0 +1,57 @@
+{
+  "id": "std-20-if-then",
+  "description": "if/then: begrundelse er obligatorisk ved afslag.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "afgoerelse": {
+        "type": "string",
+        "enum": [
+          "bevilget",
+          "afslag"
+        ]
+      },
+      "begrundelse": {
+        "type": "string"
+      }
+    },
+    "if": {
+      "properties": {
+        "afgoerelse": {
+          "const": "afslag"
+        }
+      },
+      "required": [
+        "afgoerelse"
+      ]
+    },
+    "then": {
+      "required": [
+        "begrundelse"
+      ]
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "afgoerelse": "afslag"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "begrundelse": [
+        {
+          "keyword": "required",
+          "message": "must have required property 'begrundelse'"
+        }
+      ]
+    },
+    "ignorable": {
+      "(root)": [
+        {
+          "keyword": "if",
+          "message": "must match \"then\" schema"
+        }
+      ]
+    }
+  }
+}

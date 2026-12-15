@@ -24,6 +24,7 @@ class Settings(BaseSettings):
 
     # API settings
     API_V1_PREFIX: str = "/api/v1"
+    API_V2_PREFIX: str = "/api/v2"
 
     # Database settings - Full connection string
     DATABASE_URL: str | None = Field(default=None, description="Full database connection URL")
@@ -60,6 +61,54 @@ class Settings(BaseSettings):
         default=None,
         description=("Token for authenticating with the automation server for rerun operations"),
     )
+
+    # Database: create missing tables at startup (fresh dev databases). Deployments
+    # migrate with `alembic upgrade head` before start and may switch this off.
+    DB_CREATE_ALL: bool = Field(default=True)
+
+    # --- API v2 ---------------------------------------------------------------
+    # The BFF's public key (PEM) for verifying X-User-Assertion (ES256), inline or as a file.
+    BFF_ASSERTION_PUBLIC_KEY: str | None = Field(default=None)
+    BFF_ASSERTION_PUBLIC_KEY_FILE: str | None = Field(default=None)
+    # Tests only: accept X-AZ-Ident instead of X-User-Assertion.
+    V2_ALLOW_PLAIN_AZ_IDENT: bool = Field(default=False)
+
+    # HS256 secret for signing action refs, and how long a ref is valid.
+    ACTION_REF_SECRET: str | None = Field(default=None)
+    ACTION_REF_TTL_SECONDS: int = Field(default=1800)
+
+    # Spiff Arena: a static bearer token, a service account API key, or client credentials.
+    SPIFF_URL: str | None = Field(default=None)
+    SPIFF_TOKEN: str | None = Field(default=None)
+    # A Spiff service account's API key, sent as the SpiffWorkflow-Api-Key header.
+    SPIFF_API_KEY: str | None = Field(default=None)
+    SPIFF_CLIENT_ID: str | None = Field(default=None)
+    SPIFF_CLIENT_SECRET: str | None = Field(default=None)
+    SPIFF_TOKEN_URL: str | None = Field(default=None)
+    SPIFF_TIMEOUT_SECONDS: float = Field(default=10.0)
+    # Sent to Spiff in every start message: the service account's user name (models put it
+    # in lane_owners next to the chosen person) and the Workflow app's base URL (for links).
+    SPIFF_SERVICE_ACCOUNT: str = Field(default="procesoverblik_api@bootstrap")
+    WORKFLOW_APP_URL: str | None = Field(default=None)
+
+    # Case systems. SBSYS_CASE_REF_KIND decides what {case_ref} in PUT /cases/sbsys/{case_ref}
+    # is: the SBSYS sag id ("sag_id") or the case number ("sagsnummer").
+    SBSYS_CASE_REF_KIND: str = Field(default="sag_id")
+    # Which CaseSystemClient answers for SBSYS: "sbsys" (the team's api-sbsys-client, set up
+    # with its own SBSYS_BASE_URL, SBSYS_TOKEN_URL, SBSYS_CLIENT_ID, ... variables) or
+    # "testdata" (the mock_case_system_case table).
+    SBSYS_CLIENT: str = Field(default="testdata")
+    # Case principals (caseworker, persons and security groups) are fetched again from the
+    # case system when a case or a run on it is accessed and the stored ones are older than
+    # this. 0 = on every access.
+    CASE_PRINCIPALS_MAX_AGE_SECONDS: int = Field(default=0)
+
+    # Lookup of a user's security groups (az-ident -> groups): "sbsys" (GET
+    # /api/bruger/information through api-sbsys-client) or "testdata" (mock_security_group_member).
+    GROUP_DIRECTORY_CLIENT: str = Field(default="testdata")
+    # The groups found at login hold until the next login. As a safety net they also expire
+    # every night at this local time (Europe/Copenhagen), like the BFF's session cookie.
+    GROUP_CACHE_DAILY_EXPIRY: str = Field(default="00:00", pattern=r"^\d{2}:\d{2}$")
 
     # Spiff Arena event stream (TCP listener, see app/integrations/spiff_events.py)
     SPIFF_EVENTS_ENABLED: bool = Field(

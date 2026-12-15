@@ -1,0 +1,29 @@
+{
+  "id": "std-01-required-missing",
+  "description": "Obligatorisk tekstfelt uden værdi. Et tomt felt sendes ikke (RJSF gør \"\" til undefined).",
+  "schema": {
+    "type": "object",
+    "required": [
+      "initialer"
+    ],
+    "properties": {
+      "initialer": {
+        "type": "string",
+        "title": "Initialer"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {},
+  "expected": {
+    "valid": false,
+    "errors": {
+      "initialer": [
+        {
+          "keyword": "required",
+          "message": "must have required property 'Initialer'"
+        }
+      ]
+    }
+  }
+}

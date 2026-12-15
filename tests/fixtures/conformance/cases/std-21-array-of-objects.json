@@ -1,0 +1,54 @@
+{
+  "id": "std-21-array-of-objects",
+  "description": "Gentagne rækker (array af objekter). Fejlen ligger på rater.1.beloeb.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "rater": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "required": [
+            "dato",
+            "beloeb"
+          ],
+          "properties": {
+            "dato": {
+              "type": "string",
+              "format": "date"
+            },
+            "beloeb": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "rater": [
+      {
+        "dato": "2026-12-01",
+        "beloeb": 1000
+      },
+      {
+        "dato": "2027-01-01",
+        "beloeb": -5
+      }
+    ]
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "rater.1.beloeb": [
+        {
+          "keyword": "minimum",
+          "message": "must be >= 0"
+        }
+      ]
+    }
+  }
+}

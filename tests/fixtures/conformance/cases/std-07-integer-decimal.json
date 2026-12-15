@@ -1,0 +1,27 @@
+{
+  "id": "std-07-integer-decimal",
+  "description": "type: integer afviser decimaltal.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "antal": {
+        "type": "integer"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "antal": 1.5
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "antal": [
+        {
+          "keyword": "type",
+          "message": "must be integer"
+        }
+      ]
+    }
+  }
+}

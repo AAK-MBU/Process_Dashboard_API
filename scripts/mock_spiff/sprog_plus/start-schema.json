@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Start Sprog+",
+  "description": "Vælg dokumentet og skolelederen, der skal godkende. Bagefter godkender PUF.",
+  "type": "object",
+  "required": [
+    "dokument",
+    "skoleleder"
+  ],
+  "properties": {
+    "dokument": {
+      "type": "string",
+      "title": "Dokument",
+      "description": "Dokumentet fra SBSYS-sagen, der skal godkendes.",
+      "minLength": 1
+    },
+    "skoleleder": {
+      "type": "string",
+      "title": "Skoleleder",
+      "description": "Az-ident på skolelederen, der skal godkende.",
+      "pattern": "^[Aa][Zz][0-9]+$",
+      "errorMessage": "Skriv et az-ident, fx az12345"
+    },
+    "puf_info": {
+      "type": "null",
+      "title": "PUF",
+      "description": "PUF-godkendelsen går altid til PUF. Den skal ikke vælges."
+    },
+    "kommentar": {
+      "type": "string",
+      "title": "Kommentar",
+      "maxLength": 1000
+    }
+  }
+}

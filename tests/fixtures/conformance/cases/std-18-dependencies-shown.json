@@ -1,0 +1,77 @@
+{
+  "id": "std-18-dependencies-shown",
+  "description": "Betinget gruppe via dependencies. Betingelsen er opfyldt, og gruppens obligatoriske felt mangler.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "afgoerelse": {
+        "type": "string",
+        "enum": [
+          "bevilget",
+          "afslag"
+        ]
+      }
+    },
+    "dependencies": {
+      "afgoerelse": {
+        "oneOf": [
+          {
+            "properties": {
+              "afgoerelse": {
+                "const": "bevilget"
+              },
+              "vaerge": {
+                "type": "object",
+                "required": [
+                  "navn"
+                ],
+                "properties": {
+                  "navn": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "afgoerelse": {
+                "const": "afslag"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "afgoerelse": "bevilget",
+    "vaerge": {}
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "vaerge.navn": [
+        {
+          "keyword": "required",
+          "message": "must have required property 'navn'"
+        }
+      ]
+    },
+    "ignorable": {
+      "afgoerelse": [
+        {
+          "keyword": "const",
+          "message": "must be equal to constant"
+        }
+      ],
+      "(root)": [
+        {
+          "keyword": "oneOf",
+          "message": "must match exactly one schema in oneOf"
+        }
+      ]
+    }
+  }
+}

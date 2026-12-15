@@ -85,14 +85,14 @@ graph TD
    docker-compose up -d
    ```
 
-3. **Run Database Migrations** (if upgrading from older version)
+3. **Run Database Migrations** (before starting the new version)
    ```bash
-   # Connect to your SQL Server and run migration scripts
-   sqlcmd -S your-server -d process_monitor -i scripts/migrations/001_add_soft_delete_and_retention.sql
-   
-   # Or use Azure Data Studio / SQL Server Management Studio
-   # See scripts/migrations/README.md for details
+   # Existing 2.18.0 database, once:
+   docker compose run --rm api uv run alembic stamp 0001_baseline
+   # Every deploy:
+   docker compose run --rm api uv run alembic upgrade head
    ```
+   See *Database migrations (Alembic)* under API v2 below.
 
 4. **Initialize Security**
    ```bash
@@ -116,6 +116,136 @@ DATABASE_URL=mssql+pyodbc://username:password@server/database?driver=ODBC+Driver
 DEBUG=false
 CORS_ORIGINS='["http://localhost:3000","http://localhost:8080"]'
 ```
+
+---
+
+## **API v2 (experimental): cases, access and workflows**
+
+`/api/v2` runs next to `/api/v1` on the same code and database. It is the API behind the BFF of Procesoverblik 2.0. The contract with the BFF (headers, endpoints and shapes) is `docs/contract-api-v2.md` in the `procesoverblik-2.0-app` repository.
+
+### Database migrations (Alembic)
+
+Schema changes ship as Alembic migrations in `migrations/`. **Deploy step for every installation (also the one 1.0 and the robots use): run `alembic upgrade head` before starting the new code.** The ORM selects the new `process_run` columns, so without the migration every run query fails, in v1 as well as v2.
+
+```bash
+uv run alembic upgrade head        # apply migrations (uses DATABASE_URL / DATABASE_* settings)
+uv run alembic current             # show the database's revision
+```
+
+| Revision | Content |
+|---|---|
+| `0001_baseline` | The schema of 2.18.0 (`origin/main`) |
+| `0002_v2_cases` | Nullable `process_run.case_system`, `case_id` (composite index), `spiff_instance_id`; nullable `process_step.meta`; `process_step_run.status` widened to `VARCHAR(25)` (for `ACTION_REQUIRED`); index `(run_id, step_id)`; tables `case`, `case_access`, `process_run_participant`, `workflow_type`, `mock_case_system_case` |
+| `0003_workflow_message_name` | Nullable `workflow_type.spiff_message_name` |
+| `0004_principals` | `case_access` → `case_principal` (`principal_type` `user`\|`group`, `principal`; existing rows become `user`); `process_run_participant.az_ident` → `principal` (`VARCHAR(100)`) + `principal_type`; nullable `case.principals_synced_at`; tables `user_group_cache`, `mock_security_group_member`; nullable `mock_case_system_case.groups` |
+
+**Existing databases** (created by `create_all` from 2.18.0) are marked as being at the baseline once, then upgraded:
+
+```bash
+uv run alembic stamp 0001_baseline
+uv run alembic upgrade head
+```
+
+On SQL Server, `0002` temporarily drops and recreates `ix_process_step_run_step_id_status` (from `scripts/create_run_indexes.sql`) if it exists, because SQL Server cannot widen a column an index uses. To review the SQL first: `DATABASE_URL=sqlite:///x.db uv run alembic -x url="mssql+pyodbc://…" upgrade head --sql`.
+
+At startup the app still calls `create_all` for fresh development databases. Set `DB_CREATE_ALL=false` where Alembic manages the schema.
+
+All `/api/v1` responses keep their 2.18.0 shape. The new run columns are not in v1 responses; v1 run lists only gain the filters `case_system=` and `case_id=` and the sort keys `case_system`, `case_id`, `step:<step_id>.status|started_at|finished_at`.
+
+### Identity
+
+Every user call needs:
+
+| Header | Content |
+|---|---|
+| `X-API-Key` | A key with the role **`bff`** (any other role → 403) |
+| `X-User-Assertion` | ES256 JWT signed by the BFF: `iss=pov-bff`, `aud=pov-api-v2`, `sub` = az-ident (lower case), `iat`, `exp` (≤ 60 s after `iat`), `jti`. Missing, invalid or expired → 401 |
+
+The API verifies the JWT with the BFF's public key from `BFF_ASSERTION_PUBLIC_KEY` (PEM) or the file in `BFF_ASSERTION_PUBLIC_KEY_FILE`. `V2_ALLOW_PLAIN_AZ_IDENT=1` accepts `X-AZ-Ident` instead (tests and the local demo only). The audit log records `sub` as the user and `x-action` as the action. Create a `bff` key like any other key (`POST /api/v1/api-keys/` with `"role": "bff"`).
+
+### Access
+
+Access is given to **principals**: a person (`user`, an az-ident) or a security group (`group`, the group's key, compared exactly). A user's principals are their az-ident plus the security groups they are a member of.
+
+A run belongs to a case through `(case_system, case_id)`. It is visible when one of the user's principals is on the case (`case_principal`) **or** is an active participant on the run (`process_run_participant`, optional step and validity period). The check is two `EXISTS` subqueries in the paginated query, so pages, totals, counts and facets only count visible runs. Anything invisible is 404.
+
+- **Case principals** come from the case system: the caseworker and the persons in the case's security set (`user`) and the security groups in it (`group`). They are fetched again whenever the case page, a run, an action or a rerun is accessed (and the stored ones are older than `CASE_PRINCIPALS_MAX_AGE_SECONDS`, default 0 = every access); lists use the stored principals. A case the case system no longer knows loses all principals; if the case system fails, the stored principals are kept and a warning is logged.
+- **The user's groups** come from the group lookup (`app/integrations/group_directory.py`, `GROUP_DIRECTORY_CLIENT`: `sbsys` = `GET /api/bruger/information?logonid=` → `SikkerhedsgruppeIds`, or `testdata` = `mock_security_group_member`). The BFF calls `POST /api/v2/me/login` at login; the groups are stored in `user_group_cache` and hold until the next login, and at most until the nightly expiry at `GROUP_CACHE_DAILY_EXPIRY` (Danish time, default `00:00`). Without valid cached groups, the first call looks them up. If the lookup fails, access fails closed: no groups, only access given directly to the az-ident, nothing cached.
+
+### Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v2/runs/` | Visible runs with steps (`icon`, `action_element` per step) |
+| GET | `/api/v2/runs/overview` | Visible runs as rows (`step_counts`, `current_step`, `access.sources`) |
+| GET | `/api/v2/runs/{run_id}` | One visible run with steps |
+| POST | `/api/v2/runs/counts` | `{"filters": {...}, "buckets": {"name": {...}}}` → `{"name": count}` |
+| GET | `/api/v2/runs/facets?field=process_id\|meta.<field>` | `[{value, label, count}]` |
+| POST | `/api/v2/step-runs/{step_run_id}/rerun` | Rerun a failed step (as v1) |
+| POST | `/api/v2/me/login` | Look up the caller's security groups again (BFF calls it at login) → `{az_ident, groups, group_lookup_failed}` |
+| GET | `/api/v2/me/access` | The caller's groups, cases, participant runs and visible run count |
+| GET | `/api/v2/cases` | Cases the caller can see, also cases without runs (`q`, `enhed`, `run_status`, paging) |
+| PUT | `/api/v2/cases/{case_system}/{case_ref}` | Case page: resolve the reference, fetch the case's principals, create unknown cases; returns case, visible runs and workflow types |
+| GET | `/api/v2/cases/{case_system}/{case_id}/workflows/{key}/start-form` | The workflow type's start form from its message start event in Spiff: `{schema, uiSchema}`, or `{schema: null}` without one |
+| POST | `/api/v2/cases/{case_system}/{case_id}/runs` | Start a workflow (`{"workflow": key, "formData": {...}}`): run, step runs, participants, Spiff process instance. Invalid start form data → 422 `{detail, extraErrors}`, nothing created |
+| POST | `/api/v2/actions/execute` | Execute an action by its signed `ref` (`open_task` → view, `submit_task` → close or view with `extraErrors`, `rerun` → close) |
+
+Shared run filters: `process_id` (id or comma list), `run_status`, `step_status` (`pending`, `running`, `action_required`, `completed`, `failed`, `skipped`, `cancelled`), `q`, `failed_at`, `meta_filter`, `case_system`, `case_id`, `created/started/finished_after/before`, `order_by` (run column, `meta.<field>`, `process_name`, `duration`, `step:<step_id>.status|started_at|finished_at`), `sort_direction`, `page`, `size`.
+
+Admin key only: `GET|PUT|DELETE /api/v2/runs/{id}/case`, `GET|POST /api/v2/runs/{id}/participants`, `DELETE /api/v2/runs/{id}/participants/{pid}`, `GET|POST|DELETE /api/v2/admin/case-principals`, `PUT /api/v2/admin/mock-cases` (case-system test data, `access` = persons, `groups` = security groups), `GET|PUT /api/v2/admin/mock-groups` (group lookup test data), `GET|PUT /api/v2/admin/steps/{step_id}/meta` (a step's v2 setup), `GET|PUT /api/v2/admin/workflow-types`.
+
+### Case systems, workflows and Spiff
+
+- **Case systems** (`app/integrations/case_system.py`): each has a `CaseResolver` (SBSYS: `SBSYS_CASE_REF_KIND=sag_id|sagsnummer`) and a `CaseSystemClient` (case number, unit, principals). `SBSYS_CLIENT=sbsys` talks to SBSYS through the team's shared client [`api-sbsys-client`](https://github.com/AAK-MBU/api-sbsys-client) (pinned to v0.5.0 in `pyproject.toml`, configured with its own `SBSYS_BASE_URL`, `SBSYS_TOKEN_URL`, `SBSYS_CLIENT_ID`, `SBSYS_USERNAME`/`SBSYS_PASSWORD` or `SBSYS_CLIENT_SECRET`, and usually `SBSYS_VERIFY=system`); `SBSYS_CLIENT=testdata` uses `mock_case_system_case`. SBSYS principals are the case's `Behandler` and the persons and security groups in its security set (`/api/sag/{id}/securityset`); `LogonId` is the lower-case az-ident, group keys are SBSYS' integer group ids. Secondary caseworkers give no access in SBSYS and are not fetched. The case itself is read as SBSYS' raw answer, because the client's `Sag` model (v0.5.0) rejects cases whose `PrimaryPart` has `PartId` instead of `Id`.
+- **Workflow types** (`workflow_type`): `key`, `label`, `case_system`, `process_id`, `spiff_model`. Starting one copies `enhed` and `case_number` from the case into the run's `meta`.
+- **Spiff** (`app/integrations/spiff.py`): `SPIFF_URL`, and one of `SPIFF_TOKEN` (bearer), `SPIFF_API_KEY` (service account key, sent as `SpiffWorkflow-Api-Key`) or `SPIFF_CLIENT_ID` + `SPIFF_CLIENT_SECRET` + `SPIFF_TOKEN_URL`. The REST paths in `SpiffPaths` are checked against spiffworkflow-backend's `api.yml`. A workflow is started with its case data through `POST /v1.0/messages/{workflow_type.spiff_message_name}` (a message start event); `create` + `run` is the fallback for workflow types without a message name, and Spiff ignores the data there. A step is linked to a Spiff task by `process_step.meta.spiff_task_spec` (the BPMN task id); `process_step.meta.icon` holds the step's SVG icon.
+- **Start forms**: a workflow type whose message start event has a form (`formJsonSchemaFilename` in Spiff) gets it from `GET /v1.0/public/messages/form/{message}` (cached per message for 5 minutes). The service account needs `read` on `/public/*` in Spiff (part of Spiff's `BASIC` macro). Start data is validated like task data and sent in the start message as `start`, next to `servicekonto` (`SPIFF_SERVICE_ACCOUNT`, default `procesoverblik_api`; models put it in `lane_owners`) and `workflow_url` (`WORKFLOW_APP_URL`, if set). A step with `meta.assign_from_start_field` gets the az-ident in that start form field as participant with `act`; when a step has such participants, only they get and may use its actions ("Opgaven er tildelt en anden." for others).
+- **Ending early**: when Spiff reports the instance `complete` after a submitted task (e.g. a rejection that ends the flow), the remaining steps with a `spiff_task_spec` become `skipped`.
+- **Form validation** (`app/validation/forms.py`): Spiff does not validate task data on submit unless `SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA=true`, and then it only reports the first error in English. The API therefore validates before it submits, like RJSF 6.5 + ajv8 in Spiff Arena (draft-07, ajv-formats, ajv-errors `errorMessage`, `data-url`) plus Spiff's frontend rules (required boolean, `minimumDate`/`maximumDate` with "today" in Danish time, `date-range`, `numeric-range`). All errors come back at once as RJSF `extraErrors`, keyed by field path. The schema is the one Spiff gave when the task was opened (kept server-side per run, step run and task for at least the ref lifetime; fetched again on a miss), never one from the client. `tests/test_form_validation.py` runs the RJSF conformance suite (`tests/fixtures/conformance`, or `CONFORMANCE_DIR`).
+- **Submit outcome**: if Spiff still rejects the data (`task_data_validation_error`), its message is shown at the top of the form and a "validators disagree" warning is logged. If the process instance ends in `error`, the step is marked failed with Spiff's message (shown as `action_element.error`).
+- **Actions** are signed with `ACTION_REF_SECRET` (HS256, valid `ACTION_REF_TTL_SECONDS`, bound to the user). A waiting step with a ready Spiff human task offers "Åbn opgave"; a failed rerunnable step offers "Genstart step".
+- **Interim status sync:** when a task is submitted, the API marks the step completed and the next step with a `spiff_task_spec` as `action_required`; starting a workflow marks the first such step. How status should flow from Spiff to the API is not decided yet.
+- A mock Spiff for development lives in `scripts/mock_spiff/` (FastAPI, own Dockerfile) with the two demo models, their start messages and Danish forms. Like Spiff it accepts any data on submit; `SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA=true` emulates Spiff's single-message 400, `MOCK_SPIFF_API_KEY` requires `SpiffWorkflow-Api-Key`, and `POST /mock/process-instances/{id}/fail-next-submit` makes the next submit fail the instance.
+
+### Setting up a workflow on a hosted API
+
+Everything a workflow type needs can be set up over HTTP with an admin key, so no script has to run against the database:
+
+1. `POST /api/v1/processes/` and `POST /api/v1/steps/`: the process and its steps.
+2. `PUT /api/v2/admin/steps/{step_id}/meta`: each step's v2 setup, which v1 does not show: `spiff_task_spec` (the BPMN id of the Spiff task), `assign_from_start_field` (start-form field whose az-ident becomes a participant with `act` on the step) and `icon`.
+3. `PUT /api/v2/admin/workflow-types`: `key`, `label`, `case_system`, `process_id`, `spiff_model`, `spiff_message_name`.
+4. With `SBSYS_CLIENT=testdata`: `PUT /api/v2/admin/mock-cases` (and `PUT /api/v2/admin/mock-groups`) for test cases.
+
+`tests/test_v2_start_form.py` sets up the Sprog+ flow this way (model `procesoverblik-workflow-test/sprog-plus`, message `procesoverblik_sprog_plus_start`; copies of the model for mock Spiff in `scripts/mock_spiff/sprog_plus/`).
+
+### Demo data and local stack
+
+`scripts/seed_v2_demo.py` seeds units Skole A–D and Dagtilbud Øst (AF-gruppe 1: A, B; AF-gruppe 2: C, D, Dagtilbud Øst), the processes Godkendelsesflow and Sprog-plus with their workflow types, 26 runs each on its own SBSYS case (`SBSYS-26-A101` …), case principals (the school leader as a person, the AF group's security group `sg-af-1`/`sg-af-2`, whose member is the AF employee), participants, case-system test data (including `SBSYS-26-x901` cases the API does not know yet) and a `bff` API key. All names, CPR numbers and case numbers are made up.
+
+```bash
+uv run python scripts/seed_v2_demo.py                         # prints the bff key once
+uv run python scripts/seed_v2_demo.py --bff-key-out key.txt   # writes it (mode 600)
+uv run python scripts/seed_v2_demo.py --reset --spiff-url http://localhost:8080
+```
+
+| Test user | az-ident | Access via | Visible runs |
+|---|---|---|---|
+| Skoleleder 1–4 | `az90001`–`az90004` | Case access: own school | 6 each |
+| AF-medarbejder 1 | `az90011` | Case access: AF-gruppe 1 | 12 |
+| AF-medarbejder 2 | `az90012` | Case access: AF-gruppe 2 | 14 |
+| PUF-medarbejder 1 | `az90021` | Participant only | 3 |
+| PUF-medarbejder 2 | `az90022` | Participant only | 5 |
+
+The seed runs against the database in `.env`/`DATABASE_URL` and is meant for local development only; a hosted installation is set up through the admin endpoints instead (see *Setting up a workflow on a hosted API*). The mock Spiff (`scripts/mock_spiff/`) has its own Dockerfile.
+
+### Tests
+
+```bash
+uv sync --extra dev
+uv run pytest
+```
+
+The tests run on a temporary SQLite database. Every statement they execute is also compiled with the SQL Server dialect and parsed as T-SQL with `sqlglot` (`tests/mssql_check.py`); the SQL Server variants of the raw JSON SQL and the migrations (offline `--sql`) are checked in `tests/test_mssql_sql.py`.
 
 ---
 

@@ -37,6 +37,10 @@ class ProcessStep(ProcessStepBase, TimestampsMixin, table=True):
         default=None, index=True, description="Soft delete timestamp"
     )
 
+    # Opsætning til API v2, fx {"spiff_task_spec": "<BPMN-task-id>", "icon": "<svg …>"}.
+    # Kun på tabelmodellen, så v1's skemaer er uændrede.
+    meta: dict[str, Any] | None = Field(default=None, sa_column=Column(UnicodeJSON, nullable=True))
+
     process: Optional["Process"] = Relationship(back_populates="steps")
 
 

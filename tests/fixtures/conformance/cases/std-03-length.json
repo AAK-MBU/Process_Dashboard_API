@@ -1,0 +1,39 @@
+{
+  "id": "std-03-length",
+  "description": "minLength og maxLength.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "kort": {
+        "type": "string",
+        "minLength": 2
+      },
+      "lang": {
+        "type": "string",
+        "maxLength": 5
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "kort": "a",
+    "lang": "for lang tekst"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "kort": [
+        {
+          "keyword": "minLength",
+          "message": "must NOT have fewer than 2 characters"
+        }
+      ],
+      "lang": [
+        {
+          "keyword": "maxLength",
+          "message": "must NOT have more than 5 characters"
+        }
+      ]
+    }
+  }
+}

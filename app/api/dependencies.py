@@ -3,13 +3,14 @@
 import logging
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, status
 from fastapi.security import APIKeyHeader
 from sqlmodel import Session
 
 from app.core.exceptions import AuthenticationError
 from app.db.database import get_session
 from app.models import ApiKey
+from app.services.access_service import RunAccessService
 from app.services.auth_service import AuthService
 from app.services.process_service import ProcessService
 from app.services.run_service import ProcessRunService
@@ -54,6 +55,11 @@ def get_auth_service(db: Session = Depends(get_session)) -> AuthService:
 def get_statistics_service(db: Session = Depends(get_session)) -> StatisticsService:
     """Dependency for getting StatisticsService."""
     return StatisticsService(db)
+
+
+def get_run_access_service(db: Session = Depends(get_session)) -> RunAccessService:
+    """Dependency for getting RunAccessService."""
+    return RunAccessService(db)
 
 
 # Security scheme for API Key authentication
@@ -117,6 +123,7 @@ SearchServiceDep = Annotated[SearchService, Depends(get_search_service)]
 StepRunServiceDep = Annotated[StepRunService, Depends(get_step_run_service)]
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 StatisticsServiceDep = Annotated[StatisticsService, Depends(get_statistics_service)]
+RunAccessServiceDep = Annotated[RunAccessService, Depends(get_run_access_service)]
 
 # Authentication Type Aliases
 RequireApiKey = Annotated[ApiKey, Depends(verify_api_key)]

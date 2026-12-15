@@ -12,6 +12,7 @@ class StepRunStatus(str, enum.Enum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     OPTIONAL = "optional"
+    ACTION_REQUIRED = "action_required"
 
 
 class ProcessRunStatus(str, enum.Enum):

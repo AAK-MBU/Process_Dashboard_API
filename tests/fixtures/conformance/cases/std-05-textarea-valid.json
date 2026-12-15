@@ -1,0 +1,28 @@
+{
+  "id": "std-05-textarea-valid",
+  "description": "Textarea er en string med ui:widget. Gyldig.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "begrundelse": {
+        "type": "string",
+        "maxLength": 2000
+      }
+    }
+  },
+  "uiSchema": {
+    "begrundelse": {
+      "ui:widget": "textarea",
+      "ui:options": {
+        "rows": 5
+      }
+    }
+  },
+  "formData": {
+    "begrundelse": "Behandlingen er nødvendig."
+  },
+  "expected": {
+    "valid": true,
+    "errors": {}
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "id": "std-19-dependencies-hidden",
+  "description": "Samme schema. Betingelsen er ikke opfyldt, så gruppen gælder ikke.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "afgoerelse": {
+        "type": "string",
+        "enum": [
+          "bevilget",
+          "afslag"
+        ]
+      }
+    },
+    "dependencies": {
+      "afgoerelse": {
+        "oneOf": [
+          {
+            "properties": {
+              "afgoerelse": {
+                "const": "bevilget"
+              },
+              "vaerge": {
+                "type": "object",
+                "required": [
+                  "navn"
+                ],
+                "properties": {
+                  "navn": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "afgoerelse": {
+                "const": "afslag"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "afgoerelse": "afslag"
+  },
+  "expected": {
+    "valid": true,
+    "errors": {}
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "ui:order": [
+    "beslutning_puf",
+    "*",
+    "kommentar_puf"
+  ],
+  "beslutning_puf": {
+    "ui:widget": "radio"
+  },
+  "kommentar_puf": {
+    "ui:widget": "textarea"
+  }
+}

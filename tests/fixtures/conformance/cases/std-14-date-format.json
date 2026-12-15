@@ -1,0 +1,28 @@
+{
+  "id": "std-14-date-format",
+  "description": "format: date med en dato, der ikke findes.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "start": {
+        "type": "string",
+        "format": "date"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "start": "2026-13-01"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "start": [
+        {
+          "keyword": "format",
+          "message": "must match format \"date\""
+        }
+      ]
+    }
+  }
+}

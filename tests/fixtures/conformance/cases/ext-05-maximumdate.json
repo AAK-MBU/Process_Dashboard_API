@@ -1,0 +1,37 @@
+{
+  "id": "ext-05-maximumdate",
+  "description": "maximumDate med flere regler kommasepareret: \"today,field:frist\".",
+  "extensions": true,
+  "today": "2026-11-01",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "frist": {
+        "type": "string",
+        "format": "date",
+        "title": "Frist"
+      },
+      "dato": {
+        "type": "string",
+        "format": "date",
+        "maximumDate": "today,field:frist"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "frist": "2026-10-15",
+    "dato": "2026-10-20"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "dato": [
+        {
+          "keyword": "custom",
+          "message": "must be equal to or less than 'Frist'"
+        }
+      ]
+    }
+  }
+}

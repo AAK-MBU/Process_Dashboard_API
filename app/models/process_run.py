@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
+from sqlalchemy import Index
 from sqlalchemy.orm import RelationshipProperty
 from sqlalchemy.types import TEXT, TypeDecorator
 from sqlmodel import Column, Field, Relationship, SQLModel
@@ -67,8 +68,20 @@ class ProcessRun(ProcessRunBase, TimestampsMixin, table=True):
     """ProcessRun database model."""
 
     __tablename__ = "process_run"
+    __table_args__ = (Index("ix_process_run_case", "case_system", "case_id"),)
 
     id: int | None = Field(default=None, primary_key=True)
+    # Sagsreference og Spiff-instans bruges af API v2. De ligger kun på tabelmodellen,
+    # så v1's request- og response-skemaer er uændrede.
+    case_system: str | None = Field(
+        default=None, max_length=50, description="Sagssystem, fx 'sbsys'"
+    )
+    case_id: str | None = Field(
+        default=None, max_length=100, description="Sagens nøgle i sagssystemet"
+    )
+    spiff_instance_id: str | None = Field(
+        default=None, max_length=100, description="Id på kørslens procesinstans i Spiff"
+    )
     deleted_at: datetime | None = Field(
         default=None, index=True, description="Soft delete timestamp"
     )
@@ -106,8 +119,10 @@ class ProcessRun(ProcessRunBase, TimestampsMixin, table=True):
         # Priority 3: If any step is cancelled, mark as cancelled
         elif StepRunStatus.CANCELLED in step_statuses:
             self.status = ProcessRunStatus.CANCELLED
-        # Priority 4: If any step is running, mark as running
-        elif StepRunStatus.RUNNING in step_statuses:
+        # Priority 4: If any step is running or waits for a person, mark as running
+        elif (
+            StepRunStatus.RUNNING in step_statuses or StepRunStatus.ACTION_REQUIRED in step_statuses
+        ):
             self.status = ProcessRunStatus.RUNNING
         # Priority 5: Check if all required steps are complete
         elif self._all_required_steps_complete(step_statuses):
@@ -133,6 +148,7 @@ class ProcessRun(ProcessRunBase, TimestampsMixin, table=True):
         blocking_statuses = [
             StepRunStatus.PENDING,
             StepRunStatus.RUNNING,
+            StepRunStatus.ACTION_REQUIRED,
             StepRunStatus.FAILED,
             StepRunStatus.CANCELLED,
         ]
@@ -216,8 +232,10 @@ class ProcessRun(ProcessRunBase, TimestampsMixin, table=True):
         # Priority 3: If any step is cancelled, mark as cancelled
         elif StepRunStatus.CANCELLED in step_statuses:
             self.status = ProcessRunStatus.CANCELLED
-        # Priority 4: If any step is running, mark as running
-        elif StepRunStatus.RUNNING in step_statuses:
+        # Priority 4: If any step is running or waits for a person, mark as running
+        elif (
+            StepRunStatus.RUNNING in step_statuses or StepRunStatus.ACTION_REQUIRED in step_statuses
+        ):
             self.status = ProcessRunStatus.RUNNING
         # Priority 5: Check if all required steps are complete
         elif self._all_required_steps_complete(step_statuses):

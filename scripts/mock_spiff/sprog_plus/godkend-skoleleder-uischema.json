@@ -1,0 +1,8 @@
+{
+  "beslutning_skoleleder": {
+    "ui:widget": "radio"
+  },
+  "kommentar_skoleleder": {
+    "ui:widget": "textarea"
+  }
+}

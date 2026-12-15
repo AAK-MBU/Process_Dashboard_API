@@ -1,0 +1,37 @@
+{
+  "id": "ext-04-minimumdate-field",
+  "description": "minimumDate: \"field:start\". Slut før start er en fejl.",
+  "extensions": true,
+  "today": "2026-11-01",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "start": {
+        "type": "string",
+        "format": "date",
+        "title": "Behandling starter"
+      },
+      "slut": {
+        "type": "string",
+        "format": "date",
+        "minimumDate": "field:start"
+      }
+    }
+  },
+  "uiSchema": {},
+  "formData": {
+    "start": "2026-12-01",
+    "slut": "2026-11-30"
+  },
+  "expected": {
+    "valid": false,
+    "errors": {
+      "slut": [
+        {
+          "keyword": "custom",
+          "message": "must be equal to or greater than 'Behandling starter'"
+        }
+      ]
+    }
+  }
+}

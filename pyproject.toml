@@ -23,12 +23,18 @@ dependencies = [
     "python-jose[cryptography]>=3.3.0",
     "fastapi-pagination>=0.14.3",
     "httpx>=0.24.0",
+    "alembic>=1.13",
+    "jsonschema>=4.20",
+    "sbsys-client",
+    "tzdata>=2026.6",
 ]
 
 [project.optional-dependencies]
 dev = [
     "ruff>=0.1.0",
     "mypy>=1.7.0",
+    "pytest>=9.2.0",
+    "sqlglot>=25",
 ]
 
 [build-system]
@@ -69,3 +75,6 @@ plugins = ["pydantic.mypy", "sqlalchemy.ext.mypy.plugin"]
 [[tool.mypy.overrides]]
 module = "pyodbc.*"
 ignore_missing_imports = true
+
+[tool.uv.sources]
+sbsys-client = { url = "https://github.com/AAK-MBU/api-sbsys-client/archive/refs/tags/v0.5.0.tar.gz" }

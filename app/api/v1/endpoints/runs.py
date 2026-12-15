@@ -127,6 +127,10 @@ class RunFilters:
         process_id: int | None = Query(None, description="Filter by process ID"),
         entity_id: str | None = Query(None, description="Filter by entity ID (exact match)"),
         entity_name: str | None = Query(None, description="Filter by entity name (partial match)"),
+        case_system: str | None = Query(
+            None, description="Filter by case system, e.g. 'sbsys' (exact match)"
+        ),
+        case_id: str | None = Query(None, description="Filter by case id (exact match)"),
         run_status: str | None = Query(
             None,
             description=(
@@ -194,6 +198,8 @@ class RunFilters:
         self.process_id = process_id
         self.entity_id = entity_id
         self.entity_name = entity_name
+        self.case_system = case_system
+        self.case_id = case_id
         self.run_status = run_status
         self.q = q
         self.is_neutralized = is_neutralized
@@ -236,6 +242,8 @@ class RunFilters:
                 is_neutralized=self.is_neutralized,
                 created_after=self.created_after,
                 created_before=self.created_before,
+                case_system=self.case_system,
+                case_id=self.case_id,
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e

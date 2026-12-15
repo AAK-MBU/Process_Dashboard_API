@@ -1,0 +1,26 @@
+{
+  "id": "beh-04-const-is-default",
+  "description": "const bliver brugt som default. Derfor bruges enum: [true] og ikke const: true til obligatorisk afkrydsning.",
+  "operation": "defaults",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "med_const": {
+        "type": "boolean",
+        "const": true
+      },
+      "med_enum": {
+        "type": "boolean",
+        "enum": [
+          true
+        ]
+      }
+    }
+  },
+  "formData": {},
+  "expected": {
+    "formData": {
+      "med_const": true
+    }
+  }
+}
