@@ -192,7 +192,7 @@ A run belongs to a case through `(case_system, case_id)`. It is visible when one
 
 Shared run filters: `process_id` (id or comma list), `run_status`, `step_status` (`pending`, `running`, `action_required`, `completed`, `failed`, `skipped`, `cancelled`), `q`, `failed_at`, `meta_filter`, `case_system`, `case_id`, `created/started/finished_after/before`, `order_by` (run column, `meta.<field>`, `process_name`, `duration`, `step:<step_id>.status|started_at|finished_at`), `sort_direction`, `page`, `size`.
 
-Admin key only: `GET|PUT|DELETE /api/v2/runs/{id}/case`, `GET|POST /api/v2/runs/{id}/participants`, `DELETE /api/v2/runs/{id}/participants/{pid}`, `GET|POST|DELETE /api/v2/admin/case-principals`, `PUT /api/v2/admin/mock-cases` (case-system test data, `access` = persons, `groups` = security groups), `GET|PUT /api/v2/admin/mock-groups` (group lookup test data), `GET|PUT /api/v2/admin/workflow-types`.
+Admin key only: `GET|PUT|DELETE /api/v2/runs/{id}/case`, `GET|POST /api/v2/runs/{id}/participants`, `DELETE /api/v2/runs/{id}/participants/{pid}`, `GET|POST|DELETE /api/v2/admin/case-principals`, `PUT /api/v2/admin/mock-cases` (case-system test data, `access` = persons, `groups` = security groups), `GET|PUT /api/v2/admin/mock-groups` (group lookup test data), `GET|PUT /api/v2/admin/steps/{step_id}/meta` (a step's v2 setup), `GET|PUT /api/v2/admin/workflow-types`.
 
 ### Case systems, workflows and Spiff
 
@@ -207,17 +207,16 @@ Admin key only: `GET|PUT|DELETE /api/v2/runs/{id}/case`, `GET|POST /api/v2/runs/
 - **Interim status sync:** when a task is submitted, the API marks the step completed and the next step with a `spiff_task_spec` as `action_required`; starting a workflow marks the first such step. How status should flow from Spiff to the API is not decided yet.
 - A mock Spiff for development lives in `scripts/mock_spiff/` (FastAPI, own Dockerfile) with the two demo models, their start messages and Danish forms. Like Spiff it accepts any data on submit; `SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA=true` emulates Spiff's single-message 400, `MOCK_SPIFF_API_KEY` requires `SpiffWorkflow-Api-Key`, and `POST /mock/process-instances/{id}/fail-next-submit` makes the next submit fail the instance.
 
-### Sprog+ test flow
+### Setting up a workflow on a hosted API
 
-`scripts/setup_sprog_plus.py` sets up the process "Sprog+" and the workflow type `sprog-plus` for the Spiff model `procesoverblik-workflow-test/sprog-plus` (message `procesoverblik_sprog_plus_start`; model files in `procesoverblik-2.0/spiff-testflow/model-sprog-plus`, copies for mock Spiff in `scripts/mock_spiff/sprog_plus/`). It is idempotent; `--mock-case <id> --access <az>` adds a test case to the case-system test data and `--bff-key-out <file>` creates a `bff` key. `scripts/sprogplus_api_test.py` then runs the flow through API v2 against a running API (approved, rejected by SL, rejected by PUF, plus an invalid start and a check that only the chosen school leader gets the SL action):
+Everything a workflow type needs can be set up over HTTP with an admin key, so no script has to run against the database:
 
-```bash
-uv run python scripts/setup_sprog_plus.py --mock-case 770001 --access az11111 --access az33333 --bff-key-out ./bff-key.txt
-API_URL=http://localhost:8000 BFF_API_KEY_FILE=./bff-key.txt \
-  uv run python scripts/sprogplus_api_test.py --case-id 770001 --af az11111 --sl az22222 --puf az33333 --other az44444
-```
+1. `POST /api/v1/processes/` and `POST /api/v1/steps/`: the process and its steps.
+2. `PUT /api/v2/admin/steps/{step_id}/meta`: each step's v2 setup, which v1 does not show: `spiff_task_spec` (the BPMN id of the Spiff task), `assign_from_start_field` (start-form field whose az-ident becomes a participant with `act` on the step) and `icon`.
+3. `PUT /api/v2/admin/workflow-types`: `key`, `label`, `case_system`, `process_id`, `spiff_model`, `spiff_message_name`.
+4. With `SBSYS_CLIENT=testdata`: `PUT /api/v2/admin/mock-cases` (and `PUT /api/v2/admin/mock-groups`) for test cases.
 
-Without an ES256 key (`--assertion-key`) the script sends `X-AZ-Ident`, which needs `V2_ALLOW_PLAIN_AZ_IDENT=1` on the API.
+`tests/test_v2_start_form.py` sets up the Sprog+ flow this way (model `procesoverblik-workflow-test/sprog-plus`, message `procesoverblik_sprog_plus_start`; copies of the model for mock Spiff in `scripts/mock_spiff/sprog_plus/`).
 
 ### Demo data and local stack
 

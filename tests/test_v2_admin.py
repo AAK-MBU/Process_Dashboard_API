@@ -114,3 +114,18 @@ def test_case_access_mock_cases_and_workflow_types(client, keys, world, user):
     assert page["workflows"] == [{"key": "wf", "label": "Workflow", "process_id": world.process.id}]
     bad = {**workflow, "process_id": 999}
     assert client.put("/api/v2/admin/workflow-types", json=bad, headers=admin).status_code == 400
+
+
+def test_step_meta(client, keys, world):
+    admin = headers(keys["admin"])
+    step = world.steps[1].id
+    url = f"/api/v2/admin/steps/{step}/meta"
+    assert client.get(url, headers=admin).json() == {}
+    meta = {"spiff_task_spec": "Task_godkend_skoleleder", "assign_from_start_field": "skoleleder"}
+    assert client.put(url, json=meta, headers=admin).json() == meta
+    assert client.get(url, headers=admin).json() == meta
+    assert client.put(url, json={"spiff_task_spec": 5}, headers=admin).status_code == 400
+    assert client.put(url, json={}, headers=admin).json() == {}
+    assert client.get("/api/v2/admin/steps/99999/meta", headers=admin).status_code == 404
+    for role in ("user", "bff"):
+        assert client.put(url, json=meta, headers=headers(keys[role])).status_code == 403

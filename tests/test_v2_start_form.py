@@ -3,20 +3,19 @@ Sprog+-forløbet mod mock-Spiff."""
 
 import mock_spiff.app as mock_spiff_app
 import pytest
-import setup_sprog_plus
 from sqlmodel import select
 
 from app.core.config import settings
 from app.integrations.spiff import SpiffClient
 from app.models import (
     ParticipantAccess,
-    Process,
     ProcessRun,
     ProcessRunParticipant,
     ProcessStep,
     WorkflowType,
 )
 from app.services import form_cache
+from tests.conftest import headers
 
 CASE = "770001"
 AF, SL, PUF, OTHER = "az70001", "az70002", "az70003", "az70004"
@@ -26,11 +25,57 @@ EXECUTE = "/api/v2/actions/execute"
 VALID = {"dokument": "Testdokument.pdf", "skoleleder": SL.upper(), "kommentar": "Hej"}
 
 
+def setup_via_admin_api(client, admin: dict) -> int:
+    """Sæt Sprog+ op udelukkende via admin-endpoints, som på en hostet API.
+
+    v1 opretter processen og dens steps; v2 sætter steps' meta, workflowtypen og testsagen.
+    Returnerer processens id.
+    """
+    process = client.post(
+        "/api/v1/processes/", json={"name": "Sprog+", "retention_months": 60}, headers=admin
+    )
+    assert process.status_code == 201, process.text
+    process_id = process.json()["id"]
+    steps = [
+        ("Skoleleders godkendelse", {"spiff_task_spec": "Task_godkend_skoleleder",
+                                     "assign_from_start_field": "skoleleder"}),
+        ("PUF-godkendelse", {"spiff_task_spec": "Task_godkend_puf"}),
+    ]  # fmt: skip
+    for index, (name, meta) in enumerate(steps):
+        step = client.post(
+            "/api/v1/steps/",
+            json={"process_id": process_id, "index": index, "name": name},
+            headers=admin,
+        )
+        assert step.status_code == 201, step.text
+        put = client.put(f"/api/v2/admin/steps/{step.json()['id']}/meta", json=meta, headers=admin)
+        assert put.status_code == 200, put.text
+    workflow = {
+        "key": "sprog-plus",
+        "label": "Sprog+",
+        "case_system": "sbsys",
+        "process_id": process_id,
+        "spiff_model": "procesoverblik-workflow-test/sprog-plus",
+        "spiff_message_name": "procesoverblik_sprog_plus_start",
+    }
+    assert (
+        client.put("/api/v2/admin/workflow-types", json=workflow, headers=admin).status_code == 200
+    )
+    case = {
+        "case_system": "sbsys",
+        "case_id": CASE,
+        "case_number": f"SPROG-{CASE}",
+        "enhed": "Testskolen",
+        "access": [AF, SL, PUF, OTHER],
+    }
+    assert client.put("/api/v2/admin/mock-cases", json=case, headers=admin).status_code == 200
+    return process_id
+
+
 @pytest.fixture()
-def sprog(client, user, session, spiff):
+def sprog(client, user, keys, session, spiff):
     form_cache.clear()
-    setup_sprog_plus.setup(session)
-    setup_sprog_plus.add_mock_case(session, CASE, [AF, SL, PUF, OTHER])
+    setup_via_admin_api(client, headers(keys["admin"]))
     assert client.put(f"/api/v2/cases/sbsys/{CASE}", headers=user(AF)).status_code == 200
     return session
 
@@ -197,23 +242,3 @@ def test_puf_approval_requires_f2_case_number(client, user, sprog):
     ).json()
     assert response["type"] == "view"
     assert "f2_sagsnummer" in response["view"]["extraErrors"]
-
-
-# --- Opsætningsscriptet -------------------------------------------------------------------
-
-
-def test_setup_is_idempotent(session):
-    first = setup_sprog_plus.setup(session)
-    second = setup_sprog_plus.setup(session)
-    assert first.id == second.id
-    assert len(session.exec(select(Process).where(Process.name == "Sprog+")).all()) == 1
-    steps = session.exec(select(ProcessStep).where(ProcessStep.process_id == first.id)).all()
-    assert sorted((s.index, s.meta["spiff_task_spec"]) for s in steps) == [
-        (0, "Task_godkend_skoleleder"),
-        (1, "Task_godkend_puf"),
-    ]
-    workflow = session.get(WorkflowType, "sprog-plus")
-    assert (workflow.spiff_model, workflow.spiff_message_name) == (
-        "procesoverblik-workflow-test/sprog-plus",
-        "procesoverblik_sprog_plus_start",
-    )

@@ -1,10 +1,12 @@
 """Admin-vedligeholdelse til API v2: sagens principaler, testdata for sagssystemet og
-gruppeopslaget, og workflowtyper.
+gruppeopslaget, workflowtyper og steps' v2-opsætning (``process_step.meta``).
 
 Alle endpoints kræver en admin-nøgle.
 """
 
-from fastapi import APIRouter, HTTPException, Query, status
+from typing import Any
+
+from fastapi import APIRouter, Body, HTTPException, Query, status
 from sqlmodel import delete, select
 
 from app.api.dependencies import RequireAdminKey, RunAccessServiceDep
@@ -17,6 +19,7 @@ from app.models import (
     MockSecurityGroupMember,
     PrincipalType,
     Process,
+    ProcessStep,
     WorkflowType,
     WorkflowTypeCreate,
     normalize_az_ident,
@@ -171,3 +174,53 @@ def put_workflow_type(
     session.add(row)
     session.commit()
     return body
+
+
+# --- Steps' v2-opsætning ------------------------------------------------------------------
+
+_STEP_META_DOC = (
+    "Steppets v2-opsætning (``process_step.meta``), som v1 ikke viser. Kendte nøgler: "
+    "``spiff_task_spec`` (BPMN-id'et på Spiff-tasken, der hører til steppet), "
+    "``assign_from_start_field`` (felt i startformularen, hvis az-ident bliver deltager "
+    "med ``act`` på steppet) og ``icon`` (SVG)."
+)
+
+
+def _live_step(session, step_id: int) -> ProcessStep:
+    step = session.get(ProcessStep, step_id)
+    if step is None or step.deleted_at is not None:
+        raise HTTPException(status_code=404, detail=f"Step {step_id} not found")
+    return step
+
+
+@router.get(
+    "/steps/{step_id}/meta",
+    response_model=dict[str, Any],
+    summary="[Admin] Steppets v2-opsætning",
+    description=_STEP_META_DOC,
+)
+def get_step_meta(step_id: int, session: SessionDep, admin_key: RequireAdminKey) -> dict[str, Any]:
+    return dict(_live_step(session, step_id).meta or {})
+
+
+@router.put(
+    "/steps/{step_id}/meta",
+    response_model=dict[str, Any],
+    summary="[Admin] Erstat steppets v2-opsætning",
+    description=_STEP_META_DOC + " Hele objektet erstattes; ``{}`` fjerner opsætningen.",
+)
+def put_step_meta(
+    step_id: int,
+    session: SessionDep,
+    admin_key: RequireAdminKey,
+    meta: dict[str, Any] = Body(...),
+) -> dict[str, Any]:
+    step = _live_step(session, step_id)
+    for key in ("spiff_task_spec", "assign_from_start_field", "icon"):
+        if key in meta and meta[key] is not None and not isinstance(meta[key], str):
+            raise HTTPException(status_code=400, detail=f"meta.{key} must be a string")
+    step.meta = dict(meta) or None
+    session.add(step)
+    session.commit()
+    session.refresh(step)
+    return dict(step.meta or {})
