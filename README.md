@@ -238,8 +238,6 @@ uv run python scripts/seed_v2_demo.py --reset --spiff-url http://localhost:8080
 
 The seed runs against the database in `.env`/`DATABASE_URL` and is meant for local development only; a hosted installation is set up through the admin endpoints instead (see *Setting up a workflow on a hosted API*). The mock Spiff (`scripts/mock_spiff/`) has its own Dockerfile.
 
-`scripts/demo_v2/server.py` serves a page on port 5175 that compares each test user's `/api/v2/runs/overview` with the expected visibility (temporary SQLite database, `X-AZ-Ident`).
-
 ### Tests
 
 ```bash
