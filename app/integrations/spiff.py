@@ -62,6 +62,12 @@ class SpiffPaths:
     def message(cls, message_name: str) -> str:
         return f"/v1.0/messages/{cls.modified(message_name)}"
 
+    @classmethod
+    def message_form(cls, message_name: str) -> str:
+        """Startformularen på beskedens message start event. Kræver ``read`` på
+        ``/public/*`` (Spiffs BASIC-makro) for servicekontoen."""
+        return f"/v1.0/public/messages/form/{cls.modified(message_name)}"
+
 
 class SpiffError(Exception):
     """Spiff svarede ikke, eller svarede med en uventet fejl."""
@@ -246,6 +252,27 @@ class SpiffClient:
             raise SpiffError("Spiff did not return a process instance id")
         self._json(self._request("POST", SpiffPaths.run_instance(model, instance_id)))
         return instance_id
+
+    def start_form(self, message_name: str) -> dict[str, Any] | None:
+        """Startformularen på beskedens message start event, eller None, hvis eventet
+        ikke har en formular.
+
+        Returns:
+            ``{"form_schema": dict, "form_ui_schema": dict}`` eller None
+
+        Raises:
+            SpiffError: Spiff fejlede, eller ingen model venter på beskeden
+        """
+        body = self._json(self._request("GET", SpiffPaths.message_form(message_name)))
+        form = body.get("form") if isinstance(body, dict) else None
+        schema = form.get("form_schema") if isinstance(form, dict) else None
+        if not isinstance(schema, dict) or not schema:
+            return None
+        ui_schema = form.get("form_ui_schema")
+        return {
+            "form_schema": schema,
+            "form_ui_schema": ui_schema if isinstance(ui_schema, dict) else {},
+        }
 
     def instance_status(self, model: str, instance_id: str) -> str | None:
         """Procesinstansens status (fx ``user_input_required``, ``complete``, ``error``)."""

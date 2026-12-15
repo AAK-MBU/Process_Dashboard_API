@@ -22,11 +22,24 @@ from app.integrations.case_system import (
     get_case_system,
 )
 from app.integrations.spiff import SpiffClient
-from app.models import Case, Process, ProcessRun, StepRunStatus, WorkflowType
+from app.models import (
+    Case,
+    ParticipantAccess,
+    PrincipalType,
+    Process,
+    ProcessRun,
+    ProcessRunParticipant,
+    ProcessStep,
+    StepRunStatus,
+    WorkflowType,
+    normalize_az_ident,
+)
 from app.models.v2 import CaseV2, WorkflowTypePublic
+from app.services import form_cache
 from app.services.access_service import RunAccessService
 from app.services.run_service import ProcessRunService, _escape_like, _parse_statuses
 from app.services.v2_runs import live_steps, step_meta
+from app.validation.forms import to_error_schema, validate_form
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +54,22 @@ class CaseAccessDenied(Exception):
 
 class UnknownWorkflow(Exception):
     """Workflowtypen findes ikke for sagssystemet (giver 400)."""
+
+
+class StartFormInvalid(Exception):
+    """Startformularens data er ugyldige (giver 422 med RJSF-``extraErrors``)."""
+
+    def __init__(self, extra_errors: dict):
+        super().__init__("Invalid start form data")
+        self.extra_errors = extra_errors
+
+
+def _filter_to_schema(schema: dict, data: dict) -> dict:
+    """Kun felter, der står i skemaets ``properties`` (Spiff fanger ikke ekstra felter)."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        return {}
+    return {key: value for key, value in data.items() if key in properties}
 
 
 class CaseService:
@@ -276,25 +305,16 @@ class CaseService:
         ).all()
         return [WorkflowTypePublic.model_validate(row) for row in rows]
 
-    # --- POST /cases/{case_system}/{case_id}/runs --------------------------------------------
+    # --- Startformular --------------------------------------------------------------------
 
-    def start_run(
-        self,
-        case_system: str,
-        case_id: str,
-        workflow_key: str,
-        az_ident: str,
-        spiff: SpiffClient,
-    ) -> ProcessRun:
-        """Start et workflow på sagen: kørsel, step-runs og en Spiff-instans.
-
-        Kørslen og step-runs gemmes i samme transaktion som Spiff-kaldet; fejler Spiff,
-        rulles alt tilbage.
+    def _workflow_on_case(
+        self, case_system: str, case_id: str, workflow_key: str, az_ident: str
+    ) -> tuple[Case, WorkflowType]:
+        """Sagen (synlig for brugeren, principaler hentet igen) og workflowtypen.
 
         Raises:
             CaseAccessDenied: Sagen er ukendt, eller brugeren kan ikke se den
             UnknownWorkflow: Workflowtypen findes ikke for sagssystemet
-            SpiffError: Spiff fejlede
         """
         case = self._find_case(case_system, case_id)
         if case is None:
@@ -305,6 +325,101 @@ class CaseService:
         workflow = self.db.get(WorkflowType, workflow_key)
         if workflow is None or workflow.case_system != case_system:
             raise UnknownWorkflow(workflow_key)
+        return case, workflow
+
+    @staticmethod
+    def workflow_start_form(
+        workflow: WorkflowType, spiff: SpiffClient
+    ) -> form_cache.CachedForm | None:
+        """Startformularen på workflowtypens message start event (cachet pr. besked).
+
+        Raises:
+            SpiffError: Spiff fejlede
+        """
+        if not workflow.spiff_message_name:
+            return None
+        found, form = form_cache.get_start_form(workflow.spiff_message_name)
+        if found:
+            return form
+        raw = spiff.start_form(workflow.spiff_message_name)
+        form = (
+            form_cache.CachedForm(
+                raw["form_schema"].get("title"), raw["form_schema"], raw["form_ui_schema"]
+            )
+            if raw
+            else None
+        )
+        form_cache.put_start_form(workflow.spiff_message_name, form)
+        return form
+
+    def start_form(
+        self,
+        case_system: str,
+        case_id: str,
+        workflow_key: str,
+        az_ident: str,
+        spiff: SpiffClient,
+    ) -> form_cache.CachedForm | None:
+        """Startformularen for workflowtypen på sagen, eller None.
+
+        Raises:
+            CaseAccessDenied, UnknownWorkflow, SpiffError
+        """
+        _, workflow = self._workflow_on_case(case_system, case_id, workflow_key, az_ident)
+        return self.workflow_start_form(workflow, spiff)
+
+    @staticmethod
+    def _assignments(process: Process, form_data: dict) -> list[tuple[ProcessStep, str]]:
+        """(step, az-ident) for steps med ``meta.assign_from_start_field``.
+
+        Raises:
+            StartFormInvalid: Feltets værdi er ikke et gyldigt az-ident
+        """
+        result = []
+        errors: dict[str, dict] = {}
+        for step in process.steps:
+            if step.deleted_at is not None:
+                continue
+            field = (step.meta or {}).get("assign_from_start_field")
+            if not field:
+                continue
+            value = form_data.get(field)
+            if value in (None, ""):
+                continue
+            try:
+                result.append((step, normalize_az_ident(str(value))))
+            except ValueError:
+                errors[field] = {"__errors": ["Skriv et gyldigt az-ident, fx az12345"]}
+        if errors:
+            raise StartFormInvalid(errors)
+        return result
+
+    # --- POST /cases/{case_system}/{case_id}/runs --------------------------------------------
+
+    def start_run(
+        self,
+        case_system: str,
+        case_id: str,
+        workflow_key: str,
+        az_ident: str,
+        spiff: SpiffClient,
+        form_data: dict | None = None,
+    ) -> ProcessRun:
+        """Start et workflow på sagen: kørsel, step-runs, deltagere og en Spiff-instans.
+
+        Har workflowtypen en startformular, valideres ``form_data`` mod den før noget
+        oprettes, og de gyldige felter sendes til Spiff som ``start``. Steps med
+        ``meta.assign_from_start_field`` får feltets az-ident som deltager med ``act``.
+        Kørslen, step-runs og deltagere gemmes i samme transaktion som Spiff-kaldet;
+        fejler Spiff, rulles alt tilbage.
+
+        Raises:
+            CaseAccessDenied: Sagen er ukendt, eller brugeren kan ikke se den
+            UnknownWorkflow: Workflowtypen findes ikke for sagssystemet
+            StartFormInvalid: Startformularens data er ugyldige
+            SpiffError: Spiff fejlede
+        """
+        case, workflow = self._workflow_on_case(case_system, case_id, workflow_key, az_ident)
         process = self.db.exec(
             select(Process)
             .where(Process.id == workflow.process_id, Process.deleted_at.is_(None))
@@ -312,6 +427,17 @@ class CaseService:
         ).first()
         if process is None:
             raise UnknownWorkflow(workflow_key)
+
+        start_data: dict | None = None
+        assignments: list[tuple[ProcessStep, str]] = []
+        form = self.workflow_start_form(workflow, spiff)
+        if form is not None:
+            submitted = form_data or {}
+            errors = validate_form(form.schema, form.ui_schema, submitted, extensions=True)
+            if errors:
+                raise StartFormInvalid(to_error_schema(errors))
+            start_data = _filter_to_schema(form.schema, submitted)
+            assignments = self._assignments(process, start_data)
 
         run = ProcessRun(
             entity_id=(case.case_number or case.case_id)[:100],
@@ -336,20 +462,35 @@ class CaseService:
         for step in process.steps:
             if step.deleted_at is None:
                 self.db.add(template._create_step_run_from_template(run.id, step))
+        for step, assignee in assignments:
+            self.db.add(
+                ProcessRunParticipant(
+                    run_id=run.id,
+                    principal_type=PrincipalType.USER,
+                    principal=assignee,
+                    step_id=step.id,
+                    access=ParticipantAccess.ACT,
+                    created_by=az_ident,
+                )
+            )
         self.db.flush()
 
+        message = {
+            "run_id": run.id,
+            "case_system": case_system,
+            "case_id": case_id,
+            "case_number": case.case_number,
+            "enhed": case.enhed,
+            "started_by": az_ident,
+            "servicekonto": settings.SPIFF_SERVICE_ACCOUNT,
+        }
+        if settings.WORKFLOW_APP_URL:
+            message["workflow_url"] = settings.WORKFLOW_APP_URL.rstrip("/")
+        if start_data is not None:
+            message["start"] = start_data
         try:
             instance_id = spiff.start_instance(
-                workflow.spiff_model,
-                {
-                    "run_id": run.id,
-                    "case_system": case_system,
-                    "case_id": case_id,
-                    "case_number": case.case_number,
-                    "enhed": case.enhed,
-                    "started_by": az_ident,
-                },
-                message_name=workflow.spiff_message_name,
+                workflow.spiff_model, message, message_name=workflow.spiff_message_name
             )
         except Exception:
             self.db.rollback()

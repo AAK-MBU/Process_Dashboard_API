@@ -1,0 +1,14 @@
+{
+  "ui:order": [
+    "dokument",
+    "skoleleder",
+    "puf_info",
+    "kommentar"
+  ],
+  "skoleleder": {
+    "ui:placeholder": "fx az12345"
+  },
+  "kommentar": {
+    "ui:widget": "textarea"
+  }
+}

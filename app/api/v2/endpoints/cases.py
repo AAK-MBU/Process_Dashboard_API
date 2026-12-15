@@ -1,6 +1,7 @@
 """Sager i API v2: sagslisten, sagssiden og start af workflows (kontraktens afsnit 4–5)."""
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from fastapi_pagination import Page, Params
 from fastapi_pagination.ext.sqlalchemy import paginate
 
@@ -10,8 +11,8 @@ from app.core.pagination import add_pagination_links
 from app.db.database import SessionDep
 from app.integrations.case_system import CaseSystemError
 from app.integrations.spiff import SpiffError
-from app.models.v2 import CasePage, CaseV2, RunWithSteps, StartRunRequest
-from app.services.case_service import CaseAccessDenied, UnknownWorkflow
+from app.models.v2 import CasePage, CaseV2, RunWithSteps, StartFormResponse, StartRunRequest
+from app.services.case_service import CaseAccessDenied, StartFormInvalid, UnknownWorkflow
 
 router = APIRouter()
 
@@ -72,6 +73,37 @@ def open_case(
     )
 
 
+@router.get(
+    "/{case_system}/{case_id}/workflows/{workflow}/start-form",
+    response_model=StartFormResponse,
+    summary="Startformularen for en workflowtype på sagen",
+    description=(
+        "Skemaet fra workflowets message start event i Spiff. schema er null, hvis "
+        "workflowtypen ikke har en startformular. 404 uden adgang til sagen, 400 ved ukendt "
+        "workflowtype, 502 hvis Spiff fejler."
+    ),
+)
+def get_start_form(
+    case_system: str,
+    case_id: str,
+    workflow: str,
+    az_ident: V2User,
+    cases: CaseServiceDep,
+    actions: ActionServiceDep,
+) -> StartFormResponse:
+    try:
+        form = cases.start_form(case_system, case_id, workflow, az_ident, actions.spiff)
+    except CaseAccessDenied as e:
+        raise _NOT_FOUND from e
+    except UnknownWorkflow as e:
+        raise HTTPException(status_code=400, detail=f"Unknown workflow '{workflow}'") from e
+    except SpiffError as e:
+        raise HTTPException(status_code=502, detail="Spiff is unavailable") from e
+    if form is None:
+        return StartFormResponse(schema=None)
+    return StartFormResponse(schema=form.schema, uiSchema=form.ui_schema)
+
+
 @router.post(
     "/{case_system}/{case_id}/runs",
     response_model=RunWithSteps,
@@ -86,10 +118,21 @@ def start_run(
     cases: CaseServiceDep,
     runs: V2RunServiceDep,
     actions: ActionServiceDep,
-) -> RunWithSteps:
-    """400 ved ukendt workflowtype, 404 uden adgang, 502 hvis Spiff fejler."""
+) -> RunWithSteps | JSONResponse:
+    """400 ved ukendt workflowtype, 404 uden adgang, 422 ved ugyldig startformular
+    (``{"detail", "extraErrors"}``, intet oprettet), 502 hvis Spiff fejler."""
     try:
-        run = cases.start_run(case_system, case_id, body.workflow, az_ident, actions.spiff)
+        run = cases.start_run(
+            case_system, case_id, body.workflow, az_ident, actions.spiff, body.formData
+        )
+    except StartFormInvalid as e:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": "Startformularen er ikke udfyldt korrekt.",
+                "extraErrors": e.extra_errors,
+            },
+        )
     except CaseAccessDenied as e:
         raise _NOT_FOUND from e
     except UnknownWorkflow as e:

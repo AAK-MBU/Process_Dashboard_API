@@ -22,6 +22,7 @@ from app.core.exceptions import ResourceNotFoundError, RunNotFoundError
 from app.models import (
     AccessSource,
     CasePrincipal,
+    ParticipantAccess,
     ParticipantCreate,
     PrincipalType,
     ProcessRun,
@@ -151,6 +152,40 @@ class RunAccessService:
             self.participant_clause(az_ident),
         )
         return self.db.exec(statement).first() is not None
+
+    def may_act_on_step(self, az_ident: str, run_id: int, step_id: int | None) -> bool:
+        """Om brugeren må handle på steppet.
+
+        Har steppet aktive deltagere med ``act`` på netop det step (fx tildelt fra
+        startformularen), må kun de handle. Ellers må alle, der kan se kørslen.
+        """
+        if step_id is None:
+            return True
+        now = _now()
+        validity = and_(
+            ProcessRunParticipant.run_id == run_id,
+            ProcessRunParticipant.step_id == step_id,
+            ProcessRunParticipant.access == ParticipantAccess.ACT,
+            or_(
+                ProcessRunParticipant.valid_from.is_(None),
+                ProcessRunParticipant.valid_from <= now,
+            ),
+            or_(ProcessRunParticipant.valid_to.is_(None), ProcessRunParticipant.valid_to > now),
+        )
+        assigned = self.db.exec(select(ProcessRunParticipant.id).where(validity)).first()
+        if assigned is None:
+            return True
+        mine = self.db.exec(
+            select(ProcessRunParticipant.id).where(
+                validity,
+                principal_match(
+                    ProcessRunParticipant.principal_type,
+                    ProcessRunParticipant.principal,
+                    self.principals(az_ident),
+                ),
+            )
+        ).first()
+        return mine is not None
 
     def access_info(self, az_ident: str, runs: Iterable[ProcessRun]) -> dict[int, RunAccess]:
         """Adgangsveje pr. kørsel for az-identet. Kørsler uden adgang får en tom info."""

@@ -1,7 +1,24 @@
 """Procesmodeller i mock-Spiff: menneskelige tasks med danske formularer (RJSF-skemaer).
 
 BPMN-id'erne (``id``) skal matche ``process_step.meta.spiff_task_spec`` i API'ets seed.
+
+En task kan have ``end_unless: {"field", "equals"}``: er feltet efter afsendelse noget
+andet end ``equals``, afsluttes instansen (som en gateway til et slut-event i BPMN).
+
+Sprog+-testmodellen (``procesoverblik-workflow-test/sprog-plus``) bruger de samme
+formularfiler som ``procesoverblik-2.0/spiff-testflow/model-sprog-plus`` (kopi i
+``sprog_plus/``), og dens startformular ligger på message start eventet.
 """
+
+import json
+from pathlib import Path
+
+_SPROG_PLUS_DIR = Path(__file__).resolve().parent / "sprog_plus"
+
+
+def _sprog_plus(name: str) -> dict:
+    return json.loads((_SPROG_PLUS_DIR / name).read_text(encoding="utf-8"))
+
 
 GODKENDELSESFLOW = "procesoverblik/godkendelsesflow"
 SPROG_PLUS = "procesoverblik/sprog-plus"
@@ -9,6 +26,10 @@ SPROG_PLUS = "procesoverblik/sprog-plus"
 # Beskeder, der starter modellerne med data (message start events).
 START_GODKENDELSESFLOW = "procesoverblik/start-godkendelsesflow"
 START_SPROG_PLUS = "procesoverblik/start-sprog-plus"
+
+# Sprog+-testmodellen fra spiff-testflow/model-sprog-plus.
+SPROG_PLUS_TEST = "procesoverblik-workflow-test/sprog-plus"
+START_SPROG_PLUS_TEST = "procesoverblik_sprog_plus_start"
 
 _BESLUTNING = {
     "type": "string",
@@ -169,7 +190,35 @@ MODELS: dict[str, list[dict]] = {
     ],
 }
 
-MESSAGES = {START_GODKENDELSESFLOW: GODKENDELSESFLOW, START_SPROG_PLUS: SPROG_PLUS}
+MODELS[SPROG_PLUS_TEST] = [
+    {
+        "id": "Task_godkend_skoleleder",
+        "title": "Skoleleders godkendelse",
+        "schema": _sprog_plus("godkend-skoleleder-schema.json"),
+        "ui_schema": _sprog_plus("godkend-skoleleder-uischema.json"),
+        "end_unless": {"field": "beslutning_skoleleder", "equals": "godkendt"},
+    },
+    {
+        "id": "Task_godkend_puf",
+        "title": "PUF-godkendelse",
+        "schema": _sprog_plus("godkend-puf-schema.json"),
+        "ui_schema": _sprog_plus("godkend-puf-uischema.json"),
+    },
+]
+
+MESSAGES = {
+    START_GODKENDELSESFLOW: GODKENDELSESFLOW,
+    START_SPROG_PLUS: SPROG_PLUS,
+    START_SPROG_PLUS_TEST: SPROG_PLUS_TEST,
+}
+
+# Startformularer på message start events (``GET /v1.0/public/messages/form/{besked}``).
+START_FORMS: dict[str, dict] = {
+    START_SPROG_PLUS_TEST: {
+        "form_schema": _sprog_plus("start-schema.json"),
+        "form_ui_schema": _sprog_plus("start-uischema.json"),
+    },
+}
 
 # Gyldige svar pr. task, som seedet bruger til at spole demo-instanser frem.
 SAMPLE_ANSWERS: dict[str, dict] = {
@@ -179,4 +228,6 @@ SAMPLE_ANSWERS: dict[str, dict] = {
     "task_henvisning": {"henvisningsaarsag": "Tilflytter", "henvist_af": "Skole"},
     "task_sprogvurdering": {"vurdering": "Fokuseret indsats"},
     "task_tilbud": {"tilbudstype": "Holdundervisning", "timer_pr_uge": 4},
+    "Task_godkend_skoleleder": {"beslutning_skoleleder": "godkendt"},
+    "Task_godkend_puf": {"beslutning_puf": "godkendt", "f2_sagsnummer": "F2-1"},
 }

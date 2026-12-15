@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Skoleleders godkendelse",
+  "description": "Læs dokumentet, og godkend eller afvis. En afvisning afslutter flowet.",
+  "type": "object",
+  "required": [
+    "beslutning_skoleleder"
+  ],
+  "properties": {
+    "beslutning_skoleleder": {
+      "type": "string",
+      "title": "Beslutning",
+      "oneOf": [
+        {
+          "const": "godkendt",
+          "title": "Godkend"
+        },
+        {
+          "const": "afvist",
+          "title": "Afvis"
+        }
+      ]
+    },
+    "kommentar_skoleleder": {
+      "type": "string",
+      "title": "Kommentar",
+      "maxLength": 1000
+    }
+  }
+}

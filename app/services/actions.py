@@ -50,6 +50,7 @@ from app.models.v2 import (
     ViewResponse,
 )
 from app.services import form_cache
+from app.services.access_service import RunAccessService
 from app.services.rerun_service import StepRerunError, rerun_step_run
 from app.services.v2_runs import live_steps, step_meta
 from app.validation.forms import to_error_schema, validate_form
@@ -95,6 +96,7 @@ class ActionService:
     def __init__(self, db: Session, spiff: SpiffClient):
         self.db = db
         self.spiff = spiff
+        self.access = RunAccessService(db)
 
     # --- Opslag --------------------------------------------------------------------
 
@@ -153,6 +155,10 @@ class ActionService:
         if step.status == StepRunStatus.ACTION_REQUIRED:
             spec = step_meta(step).get("spiff_task_spec")
             task = next((t for t in tasks if spec and t.task_spec == spec), None)
+            if task and not self.access.may_act_on_step(az_ident, run.id, step.step_id):
+                return ActionElement(
+                    title=task.title or name, description="Opgaven er tildelt en anden."
+                )
             if task:
                 ref = sign_action_ref(
                     ActionRef(run.id, step.id, ActionKind.OPEN_TASK, az_ident, task.guid)
@@ -211,6 +217,10 @@ class ActionService:
             SpiffError: Spiff fejlede (giver 502)
         """
         run, step_run = self._step_run(ref)
+        if ref.kind in (ActionKind.OPEN_TASK, ActionKind.SUBMIT_TASK) and not (
+            self.access.may_act_on_step(ref.sub, run.id, step_run.step_id)
+        ):
+            raise ActionRejected("Opgaven er tildelt en anden.")
         if ref.kind == ActionKind.OPEN_TASK:
             return self._open_task(run, step_run, ref)
         if ref.kind == ActionKind.SUBMIT_TASK:
@@ -219,7 +229,9 @@ class ActionService:
 
     def _require_open(self, run: ProcessRun, step_run: ProcessStepRun) -> None:
         if step_run.status != StepRunStatus.ACTION_REQUIRED or not run.spiff_instance_id:
-            raise ActionRejected("Opgaven er allerede løst eller venter ikke længere. Genindlæs siden.")
+            raise ActionRejected(
+                "Opgaven er allerede løst eller venter ikke længere. Genindlæs siden."
+            )
 
     def _view(
         self,
@@ -299,11 +311,14 @@ class ActionService:
                     message=f"Opgaven blev sendt, men workflowet fejlede: {e.message}"
                 )
             raise
-        if self._instance_status(run) == "error":
+        instance_status = self._instance_status(run)
+        if instance_status == "error":
             message = "Workflowet fejlede i Spiff efter afsendelsen."
             self._mark_failed(run, step_run, message, ref.sub)
             return CloseResponse(message=f"Opgaven blev sendt, men workflowet fejlede: {message}")
-        self.advance_after_task(run, step_run, ref.sub)
+        self.advance_after_task(
+            run, step_run, ref.sub, instance_complete=instance_status == "complete"
+        )
         return CloseResponse(message="Opgaven er sendt.")
 
     def _instance_status(self, run: ProcessRun) -> str | None:
@@ -327,9 +342,19 @@ class ActionService:
         self.db.add(step_run)
         self.db.commit()
 
-    def advance_after_task(self, run: ProcessRun, step_run: ProcessStepRun, az_ident: str) -> None:
+    def advance_after_task(
+        self,
+        run: ProcessRun,
+        step_run: ProcessStepRun,
+        az_ident: str,
+        *,
+        instance_complete: bool = False,
+    ) -> None:
         """Midlertidig statussynkronisering: steppet er fuldført, og næste step med en
-        Spiff-task venter på en handling. Kørslens status følger via commit-eventet."""
+        Spiff-task venter på en handling. Er procesinstansen færdig (fx en afvisning, der
+        afslutter flowet), springes de resterende Spiff-steps over (``optional``/"skipped").
+        Kørslens status
+        følger via commit-eventet."""
         step_run.status = StepRunStatus.SUCCESS
         step_run.last_modified_by = az_ident
         self.db.add(step_run)
@@ -339,6 +364,14 @@ class ActionService:
             if (s.step_index or 0) > (step_run.step_index or 0)
             and s.status == StepRunStatus.PENDING
         ]
+        if instance_complete:
+            # Spiff-tasks, der aldrig kommer; andre steps (fx fra robotter) røres ikke.
+            for s in later:
+                if step_meta(s).get("spiff_task_spec"):
+                    s.status = StepRunStatus.OPTIONAL
+                    self.db.add(s)
+            self.db.commit()
+            return
         nxt = next((s for s in later if step_meta(s).get("spiff_task_spec")), None)
         if nxt is not None:
             nxt.status = StepRunStatus.ACTION_REQUIRED

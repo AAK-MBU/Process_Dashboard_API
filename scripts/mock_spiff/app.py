@@ -8,6 +8,10 @@ Opfører sig som spiffworkflow-backend:
 
 - ``POST /v1.0/messages/{besked}`` starter modellen med body'en som data og svarer
   ``200 {"task_data", "process_instance"}``. ``create``/``run`` ignorerer body'en.
+- ``GET /v1.0/public/messages/form/{besked}`` svarer med startformularen på beskedens
+  message start event (``{"form": {...}}``; tom ``form`` uden formular, 400 for en
+  ukendt besked).
+- En task med ``end_unless`` afslutter instansen, hvis beslutningen ikke er den forventede.
 - ``PUT /v1.0/tasks/...`` validerer IKKE data, medmindre
   ``SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA=true``; så svares 400
   med ``task_data_validation_error`` og én engelsk tekst (første fejl), som Spiff gør.
@@ -31,9 +35,9 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 try:  # som pakke (tests) eller som script (Docker)
-    from .forms import MESSAGES, MODELS
+    from .forms import MESSAGES, MODELS, START_FORMS
 except ImportError:  # pragma: no cover
-    from forms import MESSAGES, MODELS
+    from forms import MESSAGES, MODELS, START_FORMS
 
 app = FastAPI(title="Mock Spiff Arena")
 
@@ -229,6 +233,26 @@ def message_send(modified_message_name: str, body: dict = Body(default_factory=d
     return {"task_data": inst["data"], "process_instance": _instance_json(instance_id, inst)}
 
 
+@app.get("/v1.0/public/messages/form/{modified_message_name}")
+def message_form_show(modified_message_name: str):
+    """Startformularen på beskedens message start event (som Spiffs public_controller)."""
+    message = modified_message_name.replace(":", "/")
+    if message not in MESSAGES:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error_code": "message_triggerable_process_model_not_found",
+                "message": f"Could not find a message triggerable process model for '{message}'",
+            },
+        )
+    return {
+        "form": START_FORMS.get(message, {}),
+        "task_guid": None,
+        "process_instance_id": None,
+        "confirmation_message_markdown": None,
+    }
+
+
 @app.get("/v1.0/process-instances/{modified_model}/{instance_id}")
 def instance_show(modified_model: str, instance_id: str) -> dict:
     _model(modified_model)
@@ -289,6 +313,9 @@ def put_task(instance_id: str, task_guid: str, data: dict = Body(default_factory
                 },
             )
         inst["position"] += 1
+        end = spec.get("end_unless")
+        if end and inst["data"].get(end["field"]) != end["equals"]:
+            inst["position"] = len(MODELS[inst["model"]])
         if inst["position"] >= len(MODELS[inst["model"]]):
             inst["status"] = "complete"
             _save()

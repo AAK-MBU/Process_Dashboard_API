@@ -152,6 +152,19 @@ class CasePage(_Model):
 
 class StartRunRequest(BaseModel):
     workflow: str = Field(min_length=1, max_length=100)
+    formData: dict[str, Any] | None = Field(  # noqa: N815 (kontraktens navn)
+        default=None, description="Startformularens data, hvis workflowtypen har en"
+    )
+
+
+class StartFormResponse(_Model):
+    """``GET /cases/{system}/{case_id}/workflows/{key}/start-form``. ``schema`` er null,
+    hvis workflowtypen ikke har en startformular."""
+
+    model_config = ConfigDict(populate_by_name=True, from_attributes=True)
+
+    schema_: dict[str, Any] | None = Field(default=None, alias="schema")
+    uiSchema: dict[str, Any] = Field(default_factory=dict)  # noqa: N815
 
 
 class CaseRef(_Model):
