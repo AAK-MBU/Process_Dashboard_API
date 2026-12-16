@@ -1,5 +1,7 @@
 """Udførelse af handlinger i API v2 (kontraktens afsnit 6)."""
 
+import logging
+
 from fastapi import APIRouter, HTTPException, status
 
 from app.api.dependencies import RunAccessServiceDep
@@ -9,6 +11,8 @@ from app.core.action_ref import InvalidActionRef, verify_action_ref
 from app.integrations.spiff import SpiffError
 from app.models.v2 import CloseResponse, ExecuteRequest, RedirectResponse, ViewResponse
 from app.services.actions import ActionNotFound, ActionRejected
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -43,4 +47,5 @@ def execute_action(
     except ActionRejected as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except SpiffError as e:
+        logger.warning("Spiff call failed: %s", e)
         raise HTTPException(status_code=502, detail="Spiff is unavailable") from e

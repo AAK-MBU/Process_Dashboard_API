@@ -1,5 +1,7 @@
 """Sager i API v2: sagslisten, sagssiden og start af workflows (kontraktens afsnit 4–5)."""
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi_pagination import Page, Params
@@ -13,6 +15,8 @@ from app.integrations.case_system import CaseSystemError
 from app.integrations.spiff import SpiffError
 from app.models.v2 import CasePage, CaseV2, RunWithSteps, StartFormResponse, StartRunRequest
 from app.services.case_service import CaseAccessDenied, StartFormInvalid, UnknownWorkflow
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -98,6 +102,7 @@ def get_start_form(
     except UnknownWorkflow as e:
         raise HTTPException(status_code=400, detail=f"Unknown workflow '{workflow}'") from e
     except SpiffError as e:
+        logger.warning("Spiff call failed: %s", e)
         raise HTTPException(status_code=502, detail="Spiff is unavailable") from e
     if form is None:
         return StartFormResponse(schema=None)
@@ -138,6 +143,7 @@ def start_run(
     except UnknownWorkflow as e:
         raise HTTPException(status_code=400, detail=f"Unknown workflow '{body.workflow}'") from e
     except SpiffError as e:
+        logger.warning("Spiff call failed: %s", e)
         raise HTTPException(status_code=502, detail="Spiff is unavailable") from e
     loaded = runs.get_visible_run(run.id, az_ident)
     if loaded is None:  # brugeren kan se sagen; kørslen arver sagsadgangen
