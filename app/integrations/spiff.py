@@ -112,6 +112,13 @@ class SpiffTask:
         return ready and (self.type is None or self.type in _HUMAN_TASK_TYPES)
 
 
+# Uden "synchronous" kan Spiff svare, før instansen er nået til næste opgave: den stopper
+# foran automatiske trin og start-events med instructionsForEndUser, og et baggrundsjob
+# kører videre senere (med Celery lægges instansen i kø). API'et læser opgaver og status
+# lige efter kaldet, så Spiff skal køre helt frem først.
+_SYNCHRONOUS = {"execution_mode": "synchronous"}
+
+
 def _task_from_json(raw: dict[str, Any]) -> SpiffTask:
     """Normalisér Spiffs task-JSON. Spiff-versioner bruger lidt forskellige feltnavne."""
     guid = raw.get("guid") or raw.get("task_guid") or raw.get("id")
@@ -214,7 +221,7 @@ class SpiffClient:
                 method, self.base_url + path, headers=self._auth_headers(), **kwargs
             )
         except httpx.HTTPError as e:
-            raise SpiffError(f"Spiff request failed: {type(e).__name__}") from e
+            raise SpiffError(f"Spiff request failed: {type(e).__name__}: {e}") from e
 
     @staticmethod
     def _json(response: httpx.Response) -> Any:
@@ -237,7 +244,9 @@ class SpiffClient:
         køres instansen; Spiff ignorerer da data.
         """
         if message_name:
-            response = self._request("POST", SpiffPaths.message(message_name), json=data)
+            response = self._request(
+                "POST", SpiffPaths.message(message_name), json=data, params=_SYNCHRONOUS
+            )
             if response.status_code == 202:
                 raise SpiffError("Spiff buffered the start message without starting an instance")
             body = self._json(response)
@@ -250,7 +259,9 @@ class SpiffClient:
         instance_id = str(created.get("id") or created.get("process_instance_id") or "")
         if not instance_id:
             raise SpiffError("Spiff did not return a process instance id")
-        self._json(self._request("POST", SpiffPaths.run_instance(model, instance_id)))
+        self._json(
+            self._request("POST", SpiffPaths.run_instance(model, instance_id), params=_SYNCHRONOUS)
+        )
         return instance_id
 
     def start_form(self, message_name: str) -> dict[str, Any] | None:
@@ -300,7 +311,9 @@ class SpiffClient:
             SpiffTaskError: Andre fejlsvar med en fejlbeskrivelse
             SpiffError: Ingen forbindelse
         """
-        response = self._request("PUT", SpiffPaths.task(instance_id, task_guid), json=data)
+        response = self._request(
+            "PUT", SpiffPaths.task(instance_id, task_guid), json=data, params=_SYNCHRONOUS
+        )
         if response.status_code >= 400:
             error_code, message = _error_body(response)
             if error_code == "task_data_validation_error":
