@@ -121,10 +121,13 @@ def test_step_meta(client, keys, world):
     step = world.steps[1].id
     url = f"/api/v2/admin/steps/{step}/meta"
     assert client.get(url, headers=admin).json() == {}
-    meta = {"spiff_task_spec": "Task_godkend_skoleleder", "assign_from_start_field": "skoleleder"}
+    meta = {"spiff_task_spec": "Task_godkend_skoleleder", "assign_from_start_field": "skoleleder",
+            "assign_group_from_start_field": "puf_gruppe"}  # fmt: skip
     assert client.put(url, json=meta, headers=admin).json() == meta
     assert client.get(url, headers=admin).json() == meta
     assert client.put(url, json={"spiff_task_spec": 5}, headers=admin).status_code == 400
+    bad = {"assign_group_from_start_field": 9001}
+    assert client.put(url, json=bad, headers=admin).status_code == 400
     assert client.put(url, json={}, headers=admin).json() == {}
     assert client.get("/api/v2/admin/steps/99999/meta", headers=admin).status_code == 404
     for role in ("user", "bff"):

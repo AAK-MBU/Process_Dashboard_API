@@ -2,7 +2,7 @@
   "ui:order": [
     "dokument",
     "skoleleder",
-    "puf_info",
+    "puf_gruppe",
     "kommentar"
   ],
   "skoleleder": {

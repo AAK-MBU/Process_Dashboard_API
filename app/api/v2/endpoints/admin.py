@@ -182,7 +182,8 @@ _STEP_META_DOC = (
     "Steppets v2-opsætning (``process_step.meta``), som v1 ikke viser. Kendte nøgler: "
     "``spiff_task_spec`` (BPMN-id'et på Spiff-tasken, der hører til steppet), "
     "``assign_from_start_field`` (felt i startformularen, hvis az-ident bliver deltager "
-    "med ``act`` på steppet) og ``icon`` (SVG)."
+    "med ``act`` på steppet), ``assign_group_from_start_field`` (felt i startformularen med "
+    "id'et på den sikkerhedsgruppe i SBSYS, der bliver deltager med ``act``) og ``icon`` (SVG)."
 )
 
 
@@ -216,7 +217,12 @@ def put_step_meta(
     meta: dict[str, Any] = Body(...),
 ) -> dict[str, Any]:
     step = _live_step(session, step_id)
-    for key in ("spiff_task_spec", "assign_from_start_field", "icon"):
+    for key in (
+        "spiff_task_spec",
+        "assign_from_start_field",
+        "assign_group_from_start_field",
+        "icon",
+    ):
         if key in meta and meta[key] is not None and not isinstance(meta[key], str):
             raise HTTPException(status_code=400, detail=f"meta.{key} must be a string")
     step.meta = dict(meta) or None

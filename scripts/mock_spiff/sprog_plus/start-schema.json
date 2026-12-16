@@ -5,7 +5,8 @@
   "type": "object",
   "required": [
     "dokument",
-    "skoleleder"
+    "skoleleder",
+    "puf_gruppe"
   ],
   "properties": {
     "dokument": {
@@ -21,10 +22,18 @@
       "pattern": "^[Aa][Zz][0-9]+$",
       "errorMessage": "Skriv et az-ident, fx az12345"
     },
-    "puf_info": {
-      "type": "null",
+    "puf_gruppe": {
+      "type": "string",
       "title": "PUF",
-      "description": "PUF-godkendelsen går altid til PUF. Den skal ikke vælges."
+      "description": "PUF-godkendelsen går altid til PUF. Den kan ikke ændres.",
+      "readOnly": true,
+      "default": "9001",
+      "oneOf": [
+        {
+          "const": "9001",
+          "title": "PUF"
+        }
+      ]
     },
     "kommentar": {
       "type": "string",
