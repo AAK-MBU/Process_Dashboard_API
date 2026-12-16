@@ -73,7 +73,7 @@ def open_case(
     return CasePage(
         case=cases.get_case_v2(case, az_ident),
         runs=runs.to_rows(visible, az_ident),
-        workflows=cases.workflows(case.case_system),
+        workflows=cases.workflows(case.case_system, case.case_id, az_ident),
     )
 
 
@@ -124,7 +124,7 @@ def start_run(
     runs: V2RunServiceDep,
     actions: ActionServiceDep,
 ) -> RunWithSteps | JSONResponse:
-    """400 ved ukendt workflowtype, 404 uden adgang, 422 ved ugyldig startformular
+    """400 ved ukendt workflowtype, 404 uden adgang til selve sagen, 422 ved ugyldig startformular
     (``{"detail", "extraErrors"}``, intet oprettet), 502 hvis Spiff fejler."""
     try:
         run = cases.start_run(
