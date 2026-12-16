@@ -120,15 +120,25 @@ _SYNCHRONOUS = {"execution_mode": "synchronous"}
 
 
 def _task_from_json(raw: dict[str, Any]) -> SpiffTask:
-    """Normalisér Spiffs task-JSON. Spiff-versioner bruger lidt forskellige feltnavne."""
+    """Normalisér Spiffs task-JSON.
+
+    ``task-info`` har ``bpmn_identifier`` og ``bpmn_name``. ``GET /tasks/...`` har i stedet
+    BPMN-id'et i ``properties_json.task_spec`` og navnet i ``name_for_display``.
+    """
     guid = raw.get("guid") or raw.get("task_guid") or raw.get("id")
-    spec = raw.get("bpmn_identifier") or raw.get("task_spec") or raw.get("name")
+    properties = raw.get("properties_json") or {}
+    spec = (
+        raw.get("bpmn_identifier")
+        or raw.get("task_spec")
+        or raw.get("name")
+        or properties.get("task_spec")
+    )
     if not guid or not spec:
         raise SpiffError("Spiff task without id or BPMN identifier")
     return SpiffTask(
         guid=str(guid),
         task_spec=str(spec),
-        title=raw.get("title") or raw.get("bpmn_name"),
+        title=raw.get("title") or raw.get("bpmn_name") or raw.get("name_for_display"),
         state=raw.get("state"),
         type=raw.get("type") or raw.get("typename"),
         form_schema=raw.get("form_schema") or {},
@@ -298,10 +308,14 @@ class SpiffClient:
         return [task for task in tasks if task.is_ready_human_task]
 
     def get_task(self, instance_id: str, task_guid: str) -> SpiffTask:
-        """En task med formularskema, UI-skema og data."""
-        return _task_from_json(
-            self._json(self._request("GET", SpiffPaths.task(instance_id, task_guid)))
+        """En task med formularskema, UI-skema og data.
+
+        Uden ``with_form_data`` udelader Spiff alle tre.
+        """
+        response = self._request(
+            "GET", SpiffPaths.task(instance_id, task_guid), params={"with_form_data": "true"}
         )
+        return _task_from_json(self._json(response))
 
     def put_task(self, instance_id: str, task_guid: str, data: dict[str, Any]) -> Any:
         """Send formulardata og fuldfør tasken. Returnerer Spiffs svar (næste task).

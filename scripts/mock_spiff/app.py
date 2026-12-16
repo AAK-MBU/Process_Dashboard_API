@@ -128,23 +128,51 @@ def _guid(instance_id: str, task_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"mock-spiff/{instance_id}/{task_id}"))
 
 
-def _task_json(instance_id: str, inst: dict, index: int, full: bool = False) -> dict:
-    spec = MODELS[inst["model"]][index]
+def _task_state(inst: dict, index: int) -> str:
     position = inst["position"]
-    state = "COMPLETED" if index < position else "READY" if index == position else "FUTURE"
-    result = {
+    return "COMPLETED" if index < position else "READY" if index == position else "FUTURE"
+
+
+def _task_info_json(instance_id: str, inst: dict, index: int) -> dict:
+    """En task, som ``task-info`` viser den."""
+    spec = MODELS[inst["model"]][index]
+    return {
+        "guid": _guid(instance_id, spec["id"]),
+        "bpmn_identifier": spec["id"],
+        "bpmn_name": spec["title"],
+        "typename": "UserTask",
+        "state": _task_state(inst, index),
+    }
+
+
+def _task_show_json(instance_id: str, inst: dict, index: int, with_form_data: bool) -> dict:
+    """En task, som ``GET /v1.0/tasks/...`` viser den: intet ``bpmn_identifier``, og
+    formular og data er kun udfyldt med ``with_form_data``."""
+    spec = MODELS[inst["model"]][index]
+    return {
+        "guid": _guid(instance_id, spec["id"]),
+        "process_instance_id": int(instance_id),
+        "properties_json": {"task_spec": spec["id"]},
+        "name_for_display": spec["title"],
+        "typename": "UserTask",
+        "state": _task_state(inst, index),
+        "form_schema": spec["schema"] if with_form_data else None,
+        "form_ui_schema": spec["ui_schema"] if with_form_data else None,
+        "data": inst["data"] if with_form_data else None,
+    }
+
+
+def _next_task_json(instance_id: str, inst: dict, index: int) -> dict:
+    """Næste task, som ``PUT /v1.0/tasks/...`` viser den."""
+    spec = MODELS[inst["model"]][index]
+    return {
         "id": _guid(instance_id, spec["id"]),
         "name": spec["id"],
         "title": spec["title"],
-        "type": "User Task",
-        "state": state,
+        "type": "UserTask",
+        "state": _task_state(inst, index),
         "process_instance_id": int(instance_id),
     }
-    if full:
-        result.update(
-            form_schema=spec["schema"], form_ui_schema=spec["ui_schema"], data=inst["data"]
-        )
-    return result
 
 
 def _find_task(instance_id: str, task_guid: str) -> tuple[dict, int]:
@@ -264,13 +292,13 @@ def instance_show(modified_model: str, instance_id: str) -> dict:
 def task_info(modified_model: str, instance_id: str) -> list[dict]:
     _model(modified_model)
     inst = _instance(instance_id)
-    return [_task_json(instance_id, inst, i) for i in range(len(MODELS[inst["model"]]))]
+    return [_task_info_json(instance_id, inst, i) for i in range(len(MODELS[inst["model"]]))]
 
 
 @app.get("/v1.0/tasks/{instance_id}/{task_guid}")
-def get_task(instance_id: str, task_guid: str) -> dict:
+def get_task(instance_id: str, task_guid: str, with_form_data: bool = False) -> dict:
     inst, index = _find_task(instance_id, task_guid)
-    return _task_json(instance_id, inst, index, full=True)
+    return _task_show_json(instance_id, inst, index, with_form_data)
 
 
 @app.put("/v1.0/tasks/{instance_id}/{task_guid}")
@@ -321,7 +349,7 @@ def put_task(instance_id: str, task_guid: str, data: dict = Body(default_factory
             _save()
             return {"ok": True, "process_instance_id": int(instance_id)}
         _save()
-        return _task_json(instance_id, inst, inst["position"], full=True)
+        return {"next_task": _next_task_json(instance_id, inst, inst["position"])}
 
 
 @app.post("/mock/process-instances/{instance_id}/fail-next-submit")
