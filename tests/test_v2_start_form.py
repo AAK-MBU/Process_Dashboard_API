@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.integrations.spiff import SpiffClient
 from app.models import (
     ParticipantAccess,
+    PrincipalType,
     ProcessRun,
     ProcessRunParticipant,
     ProcessStep,
@@ -19,10 +20,12 @@ from tests.conftest import headers
 
 CASE = "770001"
 AF, SL, PUF, OTHER = "az70001", "az70002", "az70003", "az70004"
+PUF_GROUP = "9001"  # det faste gruppe-id i mockens startformular
 START_FORM = f"/api/v2/cases/sbsys/{CASE}/workflows/sprog-plus/start-form"
 RUNS = f"/api/v2/cases/sbsys/{CASE}/runs"
 EXECUTE = "/api/v2/actions/execute"
-VALID = {"dokument": "Testdokument.pdf", "skoleleder": SL.upper(), "kommentar": "Hej"}
+VALID = {"dokument": "Testdokument.pdf", "skoleleder": SL.upper(), "kommentar": "Hej",
+         "puf_gruppe": PUF_GROUP}  # fmt: skip
 
 
 def setup_via_admin_api(client, admin: dict) -> int:
@@ -39,7 +42,8 @@ def setup_via_admin_api(client, admin: dict) -> int:
     steps = [
         ("Skoleleders godkendelse", {"spiff_task_spec": "Task_godkend_skoleleder",
                                      "assign_from_start_field": "skoleleder"}),
-        ("PUF-godkendelse", {"spiff_task_spec": "Task_godkend_puf"}),
+        ("PUF-godkendelse", {"spiff_task_spec": "Task_godkend_puf",
+                             "assign_group_from_start_field": "puf_gruppe"}),
     ]  # fmt: skip
     for index, (name, meta) in enumerate(steps):
         step = client.post(
@@ -66,8 +70,10 @@ def setup_via_admin_api(client, admin: dict) -> int:
         "case_id": CASE,
         "case_number": f"SPROG-{CASE}",
         "enhed": "Testskolen",
-        "access": [AF, SL, PUF, OTHER],
+        "access": [AF, SL, OTHER],  # PUF har kun adgang via gruppen
     }
+    group = {"group_key": PUF_GROUP, "members": [PUF]}
+    assert client.put("/api/v2/admin/mock-groups", json=group, headers=admin).status_code == 200
     assert client.put("/api/v2/admin/mock-cases", json=case, headers=admin).status_code == 200
     return process_id
 
@@ -115,7 +121,7 @@ def _act(client, user, az, run_id, step_index, form):
 def test_start_form_comes_from_the_message_start_event(client, user, sprog):
     body = client.get(START_FORM, headers=user(AF)).json()
     assert body["schema"]["title"] == "Start Sprog+"
-    assert body["schema"]["required"] == ["dokument", "skoleleder"]
+    assert body["schema"]["required"] == ["dokument", "skoleleder", "puf_gruppe"]
     assert body["uiSchema"]["ui:order"][0] == "dokument"
 
 
@@ -151,7 +157,7 @@ def test_invalid_start_form_gives_422_and_creates_nothing(client, user, session,
     response = _start(client, user, {"skoleleder": "x"})
     assert response.status_code == 422
     body = response.json()
-    assert set(body["extraErrors"]) == {"dokument", "skoleleder"}
+    assert set(body["extraErrors"]) == {"dokument", "skoleleder", "puf_gruppe"}
     assert session.exec(select(ProcessRun)).all() == []
     assert mock_spiff_app._state["instances"] == {}
 
@@ -168,7 +174,7 @@ def test_start_sends_start_data_url_and_service_account(client, user, session, s
     assert data["case_id"] == CASE
 
 
-def test_chosen_school_leader_becomes_participant_on_the_sl_step(client, user, session, sprog):
+def test_school_leader_and_puf_group_are_assigned_to_their_steps(client, user, session, sprog):
     run_id = _start(client, user, VALID).json()["id"]
     sl_step = session.exec(
         select(ProcessStep).where(ProcessStep.name == "Skoleleders godkendelse")
@@ -176,9 +182,53 @@ def test_chosen_school_leader_becomes_participant_on_the_sl_step(client, user, s
     rows = session.exec(
         select(ProcessRunParticipant).where(ProcessRunParticipant.run_id == run_id)
     ).all()
-    assert [(r.principal, r.step_id, r.access) for r in rows] == [
-        (SL, sl_step.id, ParticipantAccess.ACT)
-    ]
+    puf_step = session.exec(select(ProcessStep).where(ProcessStep.name == "PUF-godkendelse")).one()
+    assert {(r.principal_type, r.principal, r.step_id, r.access) for r in rows} == {
+        (PrincipalType.USER, SL, sl_step.id, ParticipantAccess.ACT),
+        (PrincipalType.GROUP, PUF_GROUP, puf_step.id, ParticipantAccess.ACT),
+    }
+
+
+@pytest.mark.parametrize("group", ["9002", "", None])
+def test_changed_or_missing_group_is_rejected(client, user, session, sprog, group):
+    form = {k: v for k, v in VALID.items() if k != "puf_gruppe"}
+    if group is not None:
+        form["puf_gruppe"] = group
+    response = _start(client, user, form)
+    assert response.status_code == 422
+    assert "puf_gruppe" in response.json()["extraErrors"]
+    assert session.exec(select(ProcessRun)).all() == []
+
+
+@pytest.mark.parametrize("has_form", [True, False])
+def test_start_is_refused_when_the_model_lacks_the_group(
+    client, user, session, sprog, monkeypatch, has_form
+):
+    """Uden gruppe ville alle, der ser kørslen, kunne løse PUF-steppet."""
+    form = {"form_schema": {"type": "object", "title": "T", "properties": {}}, "form_ui_schema": {}}
+    monkeypatch.setattr(SpiffClient, "start_form", lambda self, m: form if has_form else None)
+    response = _start(client, user, {})
+    assert response.status_code == 422
+    assert "PUF-godkendelse" in response.json()["extraErrors"]["__errors"][0]
+    assert session.exec(select(ProcessRun)).all() == []
+
+
+def test_only_the_puf_group_may_act_on_the_puf_step(client, user, sprog):
+    from app.core.action_ref import ActionKind, ActionRef, sign_action_ref
+
+    run_id = _start(client, user, VALID).json()["id"]
+    _act(client, user, SL, run_id, 0, {"beslutning_skoleleder": "godkendt"})
+    for az in (AF, SL, OTHER):
+        step = _run(client, user, az, run_id)["steps"][1]
+        assert step["action_element"]["actions"] == []
+        assert step["action_element"]["description"] == "Opgaven er tildelt en anden."
+        for kind in (ActionKind.OPEN_TASK, ActionKind.SUBMIT_TASK):
+            ref = sign_action_ref(ActionRef(run_id, step["id"], kind, az, "x"))
+            assert client.post(EXECUTE, json={"ref": ref}, headers=user(az)).status_code == 409
+    step = _run(client, user, PUF, run_id)["steps"][1]
+    ref = step["action_element"]["actions"][0]["ref"]
+    assert client.post(EXECUTE, json={"ref": ref}, headers=user(AF)).status_code == 400
+    assert client.post(EXECUTE, json={"ref": ref}, headers=user(PUF)).status_code == 200
 
 
 def test_only_the_chosen_school_leader_gets_the_sl_action(client, user, sprog):

@@ -7,6 +7,7 @@ adgang i sagssystemet slår igennem. Lister bruger de gemte principaler.
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.exc import IntegrityError
@@ -33,6 +34,7 @@ from app.models import (
     StepRunStatus,
     WorkflowType,
     normalize_az_ident,
+    normalize_group_key,
 )
 from app.models.v2 import CaseV2, WorkflowTypePublic
 from app.services import form_cache
@@ -369,17 +371,33 @@ class CaseService:
         return self.workflow_start_form(workflow, spiff)
 
     @staticmethod
-    def _assignments(process: Process, form_data: dict) -> list[tuple[ProcessStep, str]]:
-        """(step, az-ident) for steps med ``meta.assign_from_start_field``.
+    def _assignments(
+        process: Process, form_data: dict
+    ) -> list[tuple[ProcessStep, PrincipalType, str]]:
+        """(step, principaltype, principal) for steps, der tildeles fra startformularen.
+
+        ``meta.assign_from_start_field`` er et felt med et az-ident. Er det tomt, tildeles
+        steppet ikke. ``meta.assign_group_from_start_field`` er et felt med id'et på en
+        sikkerhedsgruppe i SBSYS. Det skal være udfyldt, for uden tildeling kan alle, der
+        ser kørslen, løse steppet.
 
         Raises:
-            StartFormInvalid: Feltets værdi er ikke et gyldigt az-ident
+            StartFormInvalid: Et az-ident er ugyldigt, eller en gruppe mangler
         """
         result = []
-        errors: dict[str, dict] = {}
+        errors: dict[str, Any] = {}
         for step in process.steps:
             if step.deleted_at is not None:
                 continue
+            group_field = (step.meta or {}).get("assign_group_from_start_field")
+            if group_field:
+                try:
+                    group = normalize_group_key(form_data.get(group_field))
+                except ValueError:
+                    message = f'Gruppen til steppet "{step.name}" mangler i startformularen.'
+                    errors.setdefault("__errors", []).append(message)
+                else:
+                    result.append((step, PrincipalType.GROUP, group))
             field = (step.meta or {}).get("assign_from_start_field")
             if not field:
                 continue
@@ -387,7 +405,7 @@ class CaseService:
             if value in (None, ""):
                 continue
             try:
-                result.append((step, normalize_az_ident(str(value))))
+                result.append((step, PrincipalType.USER, normalize_az_ident(str(value))))
             except ValueError:
                 errors[field] = {"__errors": ["Skriv et gyldigt az-ident, fx az12345"]}
         if errors:
@@ -409,7 +427,8 @@ class CaseService:
 
         Har workflowtypen en startformular, valideres ``form_data`` mod den før noget
         oprettes, og de gyldige felter sendes til Spiff som ``start``. Steps med
-        ``meta.assign_from_start_field`` får feltets az-ident som deltager med ``act``.
+        ``meta.assign_from_start_field`` får feltets az-ident som deltager med ``act``,
+        og steps med ``meta.assign_group_from_start_field`` får feltets sikkerhedsgruppe.
         Kørslen, step-runs og deltagere gemmes i samme transaktion som Spiff-kaldet;
         fejler Spiff, rulles alt tilbage.
 
@@ -429,7 +448,6 @@ class CaseService:
             raise UnknownWorkflow(workflow_key)
 
         start_data: dict | None = None
-        assignments: list[tuple[ProcessStep, str]] = []
         form = self.workflow_start_form(workflow, spiff)
         if form is not None:
             submitted = form_data or {}
@@ -437,7 +455,7 @@ class CaseService:
             if errors:
                 raise StartFormInvalid(to_error_schema(errors))
             start_data = _filter_to_schema(form.schema, submitted)
-            assignments = self._assignments(process, start_data)
+        assignments = self._assignments(process, start_data or {})
 
         run = ProcessRun(
             entity_id=(case.case_number or case.case_id)[:100],
@@ -462,12 +480,12 @@ class CaseService:
         for step in process.steps:
             if step.deleted_at is None:
                 self.db.add(template._create_step_run_from_template(run.id, step))
-        for step, assignee in assignments:
+        for step, principal_type, principal in assignments:
             self.db.add(
                 ProcessRunParticipant(
                     run_id=run.id,
-                    principal_type=PrincipalType.USER,
-                    principal=assignee,
+                    principal_type=principal_type,
+                    principal=principal,
                     step_id=step.id,
                     access=ParticipantAccess.ACT,
                     created_by=az_ident,
