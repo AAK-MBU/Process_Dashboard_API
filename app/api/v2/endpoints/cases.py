@@ -11,9 +11,17 @@ from app.api.v2.deps import ActionServiceDep, CaseServiceDep, V2RunServiceDep
 from app.api.v2.identity import V2User
 from app.core.pagination import add_pagination_links
 from app.db.database import SessionDep
-from app.integrations.case_system import CaseSystemError
+from app.integrations.case_system import CaseSystemError, DocumentsUnavailable
 from app.integrations.spiff import SpiffError
-from app.models.v2 import CasePage, CaseV2, RunWithSteps, StartFormResponse, StartRunRequest
+from app.models.v2 import (
+    CaseDocumentPublic,
+    CaseDocuments,
+    CasePage,
+    CaseV2,
+    RunWithSteps,
+    StartFormResponse,
+    StartRunRequest,
+)
 from app.services.case_service import CaseAccessDenied, StartFormInvalid, UnknownWorkflow
 
 logger = logging.getLogger(__name__)
@@ -107,6 +115,31 @@ def get_start_form(
     if form is None:
         return StartFormResponse(schema=None)
     return StartFormResponse(schema=form.schema, uiSchema=form.ui_schema)
+
+
+@router.get(
+    "/{case_system}/{case_id}/documents",
+    response_model=CaseDocuments,
+    summary="Dokumenterne på sagen (til dokumentvælgeren i startformularen)",
+    description=(
+        "Kræver adgang til selve sagen (ellers 404). Med SBSYS_CLIENT=testdata er det faste "
+        "eksempeldokumenter; SBSYS-klienten lister endnu ikke dokumenter (501)."
+    ),
+)
+def get_documents(
+    case_system: str, case_id: str, az_ident: V2User, cases: CaseServiceDep
+) -> CaseDocuments:
+    try:
+        documents = cases.list_documents(case_system, case_id, az_ident)
+    except CaseAccessDenied as e:
+        raise _NOT_FOUND from e
+    except DocumentsUnavailable as e:
+        raise HTTPException(status_code=501, detail="Documents are not available yet") from e
+    except CaseSystemError as e:
+        raise HTTPException(status_code=502, detail="Case system is unavailable") from e
+    return CaseDocuments(
+        documents=[CaseDocumentPublic(id=d.id, title=d.title, date=d.date) for d in documents]
+    )
 
 
 @router.post(

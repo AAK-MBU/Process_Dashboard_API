@@ -73,6 +73,12 @@ def _group_key(value: Any) -> str | None:
     return text or None
 
 
+def _part_name(part: Any) -> str | None:
+    """Navnet på sagens primære part (``PrimaryPart.Navn``)."""
+    name = part.get("Navn") if isinstance(part, dict) else None
+    return str(name).strip()[:255] or None if name else None
+
+
 class SbsysCaseSystemClient(CaseSystemClient):
     """Sagssystem-klient mod SBSYS."""
 
@@ -99,6 +105,7 @@ class SbsysCaseSystemClient(CaseSystemClient):
             case_number=raw.get("Nummer") or None,
             enhed=(sted.get("Navn") or None) if isinstance(sted, dict) else None,
             title=raw.get("SagsTitel") or None,
+            navn=_part_name(raw.get("PrimaryPart")),
         )
 
     def find_case_id(self, case_number: str) -> str:

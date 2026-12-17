@@ -1,31 +1,33 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Start Sprog+",
-  "description": "Vælg dokumentet og skolelederen, der skal godkende. Bagefter godkender PUF.",
+  "description": "Vælg skolelederen og dokumenterne fra sagen. Deltagerne får opgaven én ad gangen: først skolelederen, så PUF. Hver deltager har sin egen tidsfrist.",
   "type": "object",
   "required": [
-    "dokument",
     "skoleleder",
-    "puf_gruppe"
+    "frist_skoleleder",
+    "puf_gruppe",
+    "frist_puf",
+    "dokumenter"
   ],
   "properties": {
-    "dokument": {
-      "type": "string",
-      "title": "Dokument",
-      "description": "Dokumentet fra SBSYS-sagen, der skal godkendes.",
-      "minLength": 1
-    },
     "skoleleder": {
       "type": "string",
-      "title": "Skoleleder",
+      "title": "1. Skoleleder",
       "description": "Az-ident på skolelederen, der skal godkende.",
       "pattern": "^[Aa][Zz][0-9]+$",
       "errorMessage": "Skriv et az-ident, fx az12345"
     },
+    "frist_skoleleder": {
+      "type": "string",
+      "format": "date",
+      "title": "Tidsfrist for skoleleder",
+      "minimumDate": "today"
+    },
     "puf_gruppe": {
       "type": "string",
-      "title": "PUF",
-      "description": "PUF-godkendelsen går altid til PUF. Den kan ikke ændres.",
+      "title": "2. PUF",
+      "description": "Fast deltager. Feltet kan ikke ændres.",
       "readOnly": true,
       "default": "9001",
       "oneOf": [
@@ -35,9 +37,24 @@
         }
       ]
     },
+    "frist_puf": {
+      "type": "string",
+      "format": "date",
+      "title": "Tidsfrist for PUF",
+      "minimumDate": "today"
+    },
+    "dokumenter": {
+      "type": "array",
+      "title": "Dokumenter",
+      "description": "Dokumenterne fra sagen, der skal godkendes. Vælg mindst ét.",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
     "kommentar": {
       "type": "string",
-      "title": "Kommentar",
+      "title": "Besked",
       "maxLength": 1000
     }
   }

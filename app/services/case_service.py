@@ -6,7 +6,7 @@ adgang i sagssystemet slår igennem. Lister bruger de gemte principaler.
 """
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, exists, func, or_
@@ -20,6 +20,7 @@ from app.integrations.case_system import (
     CasePrincipals,
     CaseSystem,
     CaseSystemError,
+    DocumentsUnavailable,
     get_case_system,
 )
 from app.integrations.spiff import SpiffClient
@@ -44,6 +45,9 @@ from app.services.v2_runs import live_steps, step_meta
 from app.validation.forms import to_error_schema, validate_form
 
 logger = logging.getLogger(__name__)
+
+# uiSchema-widget for et felt med dokumenter fra sagen (en liste af dokument-id'er).
+DOCUMENTS_WIDGET = "sbsys-documents"
 
 
 def _now() -> datetime:
@@ -115,6 +119,7 @@ class CaseService:
             case_id=case.case_id,
             case_number=case.case_number,
             enhed=case.enhed,
+            navn=case.navn,
             run_count=int(run_count or 0),
             latest_status=latest.status if latest else None,
             latest_run_at=latest.created_at if latest else None,
@@ -194,6 +199,8 @@ class CaseService:
             self.sync_principals(case, system)
             if not self.access.has_case_access(az_ident, case_system, case_id):
                 raise CaseAccessDenied()
+            if case.navn is None:
+                self._fill_name(case, system)
             return case
 
         # Ukendt sag: hent principaler og sagsdata fra sagssystemet. Har brugeren ikke
@@ -208,7 +215,22 @@ class CaseService:
         self.access.replace_case_principals(
             case_system, case_id, principals.users, principals.groups
         )
-        return self._create_case(case_system, case_id, data.case_number, data.enhed, az_ident)
+        return self._create_case(
+            case_system, case_id, data.case_number, data.enhed, az_ident, navn=data.navn
+        )
+
+    def _fill_name(self, case: Case, system: CaseSystem) -> None:
+        """Hent navnet på en sag, der er oprettet uden. Fejler sagssystemet, prøves igen
+        ved næste åbning."""
+        try:
+            data = system.client.get_case(case.case_id)
+        except (CaseNotFound, CaseSystemError) as e:
+            logger.warning("Case name not fetched: %s", type(e).__name__)
+            return
+        if data.navn:
+            case.navn = data.navn
+            self.db.add(case)
+            self.db.commit()
 
     def _covers(self, az_ident: str, principals: CasePrincipals) -> bool:
         """Om brugerens az-ident eller en af brugerens grupper står blandt principalerne."""
@@ -268,6 +290,7 @@ class CaseService:
         case_number: str | None,
         enhed: str | None,
         az_ident: str,
+        navn: str | None = None,
     ) -> Case:
         """Opret sagen. Vinder en samtidig forespørgsel, bruges dens række (unikt indeks)."""
         case = Case(
@@ -275,6 +298,7 @@ class CaseService:
             case_id=case_id,
             case_number=case_number,
             enhed=enhed,
+            navn=navn,
             created_by=az_ident,
             principals_synced_at=_now(),
         )
@@ -410,6 +434,84 @@ class CaseService:
             raise StartFormInvalid(errors)
         return result
 
+    @staticmethod
+    def _due_dates(process: Process, form_data: dict) -> dict[int, date]:
+        """Tidsfrist pr. step fra datofeltet i ``meta.due_from_start_field``. Et tomt felt
+        giver ingen frist.
+
+        Raises:
+            StartFormInvalid: En dato er ugyldig
+        """
+        result: dict[int, date] = {}
+        errors: dict[str, Any] = {}
+        for step in process.steps:
+            field = (step.meta or {}).get("due_from_start_field")
+            if step.deleted_at is not None or not field or form_data.get(field) in (None, ""):
+                continue
+            try:
+                result[step.id] = date.fromisoformat(str(form_data[field]))
+            except ValueError:
+                errors[field] = {"__errors": ["Angiv en gyldig dato."]}
+        if errors:
+            raise StartFormInvalid(errors)
+        return result
+
+    def _check_documents(self, case: Case, form: form_cache.CachedForm, data: dict) -> None:
+        """Felter med ``ui:widget: sbsys-documents``: et påkrævet felt skal have mindst ét
+        dokument, og alle valgte dokumenter skal ligge på sagen. Kravet om mindst ét står her og
+        ikke som ``minItems`` i skemaet, fordi RJSF fylder en liste op til ``minItems`` med tomme
+        pladser.
+
+        Raises:
+            StartFormInvalid: Et påkrævet felt er tomt, et dokument findes ikke på sagen, eller
+                listen kan ikke hentes
+        """
+        required = set((form.schema or {}).get("required") or [])
+        names = [
+            name
+            for name, ui in (form.ui_schema or {}).items()
+            if isinstance(ui, dict) and ui.get("ui:widget") == DOCUMENTS_WIDGET
+        ]
+        empty = {
+            name: {"__errors": ["Vælg mindst ét dokument fra sagen."]}
+            for name in names
+            if name in required and not data.get(name)
+        }
+        if empty:
+            raise StartFormInvalid(empty)
+        fields = [name for name in names if data.get(name)]
+        if not fields:
+            return
+        system = get_case_system(case.case_system, self.db)
+        try:
+            known = {d.id for d in system.client.list_documents(case.case_id)} if system else set()
+        except (DocumentsUnavailable, CaseNotFound, CaseSystemError):
+            known = set()
+        errors = {
+            name: {"__errors": ["Vælg dokumenter fra sagen."]}
+            for name in fields
+            if not isinstance(data[name], list) or not set(map(str, data[name])) <= known
+        }
+        if errors:
+            raise StartFormInvalid(errors)
+
+    def list_documents(self, case_system: str, case_id: str, az_ident: str) -> list:
+        """Dokumenterne på sagen. Kræver adgang til selve sagen.
+
+        Raises:
+            CaseAccessDenied, DocumentsUnavailable, CaseSystemError
+        """
+        case = self._find_case(case_system, case_id)
+        if case is None or not self.access.has_case_access(az_ident, case_system, case_id):
+            raise CaseAccessDenied()
+        system = get_case_system(case_system, self.db)
+        if system is None:
+            raise CaseAccessDenied()
+        try:
+            return system.client.list_documents(case_id)
+        except CaseNotFound as e:
+            raise CaseAccessDenied() from e
+
     # --- POST /cases/{case_system}/{case_id}/runs --------------------------------------------
 
     def start_run(
@@ -453,7 +555,9 @@ class CaseService:
             if errors:
                 raise StartFormInvalid(to_error_schema(errors))
             start_data = _filter_to_schema(form.schema, submitted)
+            self._check_documents(case, form, start_data)
         assignments = self._assignments(process, start_data or {})
+        due_dates = self._due_dates(process, start_data or {})
 
         run = ProcessRun(
             entity_id=(case.case_number or case.case_id)[:100],
@@ -466,6 +570,7 @@ class CaseService:
                 "case_number": case.case_number,
                 "workflow": workflow.key,
                 "started_by": az_ident,
+                **({"navn": case.navn} if case.navn else {}),
             },
         )
         if process.retention_months:
@@ -477,7 +582,9 @@ class CaseService:
         template = ProcessRunService(self.db)
         for step in process.steps:
             if step.deleted_at is None:
-                self.db.add(template._create_step_run_from_template(run.id, step))
+                step_run = template._create_step_run_from_template(run.id, step)
+                step_run.due_date = due_dates.get(step.id)
+                self.db.add(step_run)
         for step, principal_type, principal in assignments:
             self.db.add(
                 ProcessRunParticipant(

@@ -1,6 +1,8 @@
 """Startformular fra Spiff, start med formulardata, tildeling fra startformularen og
 Sprog+-forløbet mod mock-Spiff."""
 
+from datetime import date, timedelta
+
 import mock_spiff.app as mock_spiff_app
 import pytest
 from sqlmodel import select
@@ -24,8 +26,11 @@ PUF_GROUP = "9001"  # det faste gruppe-id i mockens startformular
 START_FORM = f"/api/v2/cases/sbsys/{CASE}/workflows/sprog-plus/start-form"
 RUNS = f"/api/v2/cases/sbsys/{CASE}/runs"
 EXECUTE = "/api/v2/actions/execute"
-VALID = {"dokument": "Testdokument.pdf", "skoleleder": SL.upper(), "kommentar": "Hej",
-         "puf_gruppe": PUF_GROUP}  # fmt: skip
+IN_A_WEEK = (date.today() + timedelta(days=7)).isoformat()
+IN_TWO_WEEKS = (date.today() + timedelta(days=14)).isoformat()
+VALID = {"skoleleder": SL.upper(), "frist_skoleleder": IN_A_WEEK, "puf_gruppe": PUF_GROUP,
+         "frist_puf": IN_TWO_WEEKS, "dokumenter": [f"{CASE}-D1", f"{CASE}-D3"],
+         "kommentar": "Hej"}  # fmt: skip
 
 
 def setup_via_admin_api(client, admin: dict) -> int:
@@ -41,9 +46,11 @@ def setup_via_admin_api(client, admin: dict) -> int:
     process_id = process.json()["id"]
     steps = [
         ("Skoleleders godkendelse", {"spiff_task_spec": "Task_godkend_skoleleder",
-                                     "assign_from_start_field": "skoleleder"}),
+                                     "assign_from_start_field": "skoleleder",
+                                     "due_from_start_field": "frist_skoleleder"}),
         ("PUF-godkendelse", {"spiff_task_spec": "Task_godkend_puf",
-                             "assign_group_from_start_field": "puf_gruppe"}),
+                             "assign_group_from_start_field": "puf_gruppe",
+                             "due_from_start_field": "frist_puf"}),
     ]  # fmt: skip
     for index, (name, meta) in enumerate(steps):
         step = client.post(
@@ -70,6 +77,7 @@ def setup_via_admin_api(client, admin: dict) -> int:
         "case_id": CASE,
         "case_number": f"SPROG-{CASE}",
         "enhed": "Testskolen",
+        "navn": "Emma Testbarn",
         "access": [AF, SL, OTHER],  # PUF har kun adgang via gruppen
     }
     group = {"group_key": PUF_GROUP, "members": [PUF]}
@@ -121,8 +129,10 @@ def _act(client, user, az, run_id, step_index, form):
 def test_start_form_comes_from_the_message_start_event(client, user, sprog):
     body = client.get(START_FORM, headers=user(AF)).json()
     assert body["schema"]["title"] == "Start Sprog+"
-    assert body["schema"]["required"] == ["dokument", "skoleleder", "puf_gruppe"]
-    assert body["uiSchema"]["ui:order"][0] == "dokument"
+    assert body["schema"]["required"] == [
+        "skoleleder", "frist_skoleleder", "puf_gruppe", "frist_puf", "dokumenter"
+    ]  # fmt: skip
+    assert body["uiSchema"]["dokumenter"]["ui:widget"] == "sbsys-documents"
 
 
 def test_start_form_is_cached_per_message(client, user, sprog, monkeypatch):
@@ -157,7 +167,9 @@ def test_invalid_start_form_gives_422_and_creates_nothing(client, user, session,
     response = _start(client, user, {"skoleleder": "x"})
     assert response.status_code == 422
     body = response.json()
-    assert set(body["extraErrors"]) == {"dokument", "skoleleder", "puf_gruppe"}
+    assert set(body["extraErrors"]) == {
+        "skoleleder", "frist_skoleleder", "puf_gruppe", "frist_puf", "dokumenter"
+    }  # fmt: skip
     assert session.exec(select(ProcessRun)).all() == []
     assert mock_spiff_app._state["instances"] == {}
 

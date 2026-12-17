@@ -105,6 +105,7 @@ def put_mock_case(
     row.case_number = body.case_number
     row.enhed = body.enhed
     row.title = body.title
+    row.navn = body.navn
     row.access = access
     row.groups = groups
     session.add(row)
@@ -183,7 +184,9 @@ _STEP_META_DOC = (
     "``spiff_task_spec`` (BPMN-id'et på Spiff-tasken, der hører til steppet), "
     "``assign_from_start_field`` (felt i startformularen, hvis az-ident bliver deltager "
     "med ``act`` på steppet), ``assign_group_from_start_field`` (felt i startformularen med "
-    "id'et på den sikkerhedsgruppe i SBSYS, der bliver deltager med ``act``) og ``icon`` (SVG)."
+    "id'et på den sikkerhedsgruppe i SBSYS, der bliver deltager med ``act``), "
+    "``due_from_start_field`` (datofelt i startformularen med steppets tidsfrist) "
+    "og ``icon`` (SVG)."
 )
 
 
@@ -221,6 +224,7 @@ def put_step_meta(
         "spiff_task_spec",
         "assign_from_start_field",
         "assign_group_from_start_field",
+        "due_from_start_field",
         "icon",
     ):
         if key in meta and meta[key] is not None and not isinstance(meta[key], str):

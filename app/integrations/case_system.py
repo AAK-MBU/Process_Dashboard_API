@@ -26,6 +26,16 @@ class CaseData:
     case_number: str | None
     enhed: str | None
     title: str | None = None
+    navn: str | None = None
+
+
+@dataclass(frozen=True)
+class CaseDocument:
+    """Et dokument på sagen. ``date`` er en dato (ÅÅÅÅ-MM-DD)."""
+
+    id: str
+    title: str
+    date: str | None = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +52,10 @@ class CaseSystemError(Exception):
 
 class CaseNotFound(Exception):
     """Sagssystemet kender ikke sagen (giver 404)."""
+
+
+class DocumentsUnavailable(Exception):
+    """Sagssystemets klient kan endnu ikke liste dokumenter (giver 501)."""
 
 
 class CaseSystemClient(ABC):
@@ -62,6 +76,22 @@ class CaseSystemClient(ABC):
         Raises CaseNotFound, CaseSystemError.
         """
 
+    def list_documents(self, case_id: str) -> list[CaseDocument]:
+        """Dokumenterne på sagen. Raises DocumentsUnavailable, CaseNotFound, CaseSystemError."""
+        raise DocumentsUnavailable()
+
+
+# Eksempeldokumenter for testdata. SBSYS-klienten lister endnu ikke dokumenter.
+_SAMPLE_DOCUMENTS = (
+    ("Henvisning til sprogvurdering", "2026-11-28"),
+    ("Sprogscreening, 2. klasse", "2026-11-21"),
+    ("Referat af forældresamtale", "2026-11-12"),
+    ("Statusbeskrivelse fra klasselærer", "2026-11-03"),
+    ("Samtykkeerklæring fra forældre", "2026-10-22"),
+    ("Elevplan 2026/27", "2026-09-30"),
+    ("Mail fra PPR om tidligere forløb", "2026-08-18"),
+)
+
 
 class TestDataCaseSystemClient(CaseSystemClient):
     """Sagssystem-klient, der læser testdata fra ``mock_case_system_case``."""
@@ -80,7 +110,7 @@ class TestDataCaseSystemClient(CaseSystemClient):
 
     def get_case(self, case_id: str) -> CaseData:
         row = self._row(case_id)
-        return CaseData(row.case_id, row.case_number, row.enhed, row.title)
+        return CaseData(row.case_id, row.case_number, row.enhed, row.title, row.navn)
 
     def find_case_id(self, case_number: str) -> str:
         row = self.db.exec(
@@ -99,6 +129,14 @@ class TestDataCaseSystemClient(CaseSystemClient):
             users=frozenset(normalize_az_ident(az) for az in json_list(row.access)),
             groups=frozenset(normalize_group_key(g) for g in json_list(row.groups)),
         )
+
+    def list_documents(self, case_id: str) -> list[CaseDocument]:
+        """Faste eksempeldokumenter med id'er, der er unikke for sagen."""
+        self._row(case_id)
+        return [
+            CaseDocument(id=f"{case_id}-D{i + 1}", title=title, date=day)
+            for i, (title, day) in enumerate(_SAMPLE_DOCUMENTS)
+        ]
 
 
 class CaseResolver(ABC):
