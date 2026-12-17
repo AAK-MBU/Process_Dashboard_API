@@ -47,8 +47,8 @@ def test_list_cases_filters(client, user, seeded):
     assert numbers("enhed=Dagtilbud%20%C3%98st") == ["SBSYS-26-E201", "SBSYS-26-E202"]
     assert numbers("q=D20") == ["SBSYS-26-D201", "SBSYS-26-D202", "SBSYS-26-D203"]
     assert numbers("run_status=failed&enhed=Skole%20C") == ["SBSYS-26-C102", "SBSYS-26-C203"]
-    # PUF ser sager via deltagelse
-    assert numbers("", az="az90021") == ["SBSYS-26-B103", "SBSYS-26-C101", "SBSYS-26-D201"]
+    # PUF er kun deltager på kørsler og ser ingen sager
+    assert numbers("", az="az90021") == []
     assert client.get("/api/v2/cases?run_status=x", headers=user("az1")).status_code == 400
     paged = client.get("/api/v2/cases?size=5&page=2", headers=user("az90012")).json()
     assert paged["total"] == 14 and paged["page"] == 2 and len(paged["items"]) == 5
@@ -72,10 +72,13 @@ def test_case_page_404_without_access(client, user, seeded):
     assert client.put("/api/v2/cases/kmd/261101", headers=user("az90001")).status_code == 404
 
 
-def test_puf_sees_case_page_via_participation(client, user, seeded):
-    response = client.put("/api/v2/cases/sbsys/262103", headers=user("az90021"))  # B103
-    assert response.status_code == 200
-    assert response.json()["runs"][0]["access"]["sources"] == ["participant"]
+def test_participant_sees_the_run_but_not_the_case(client, user, seeded):
+    assert client.put("/api/v2/cases/sbsys/262103", headers=user("az90021")).status_code == 404
+    run_ids = client.get("/api/v2/me/access", headers=user("az90021")).json()["participant_runs"]
+    assert run_ids
+    run = client.get(f"/api/v2/runs/{run_ids[0]}", headers=user("az90021"))
+    assert run.status_code == 200
+    assert run.json()["access"]["sources"] == ["participant"]
 
 
 def test_first_visit_creates_case_and_access_once(client, user, session, seeded):

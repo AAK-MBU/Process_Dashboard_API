@@ -141,18 +141,6 @@ class RunAccessService:
         )
         return self.db.exec(statement).first() is not None
 
-    def can_see_case(self, az_ident: str, case_system: str, case_id: str) -> bool:
-        """Sagsadgang, eller aktiv deltager på en (ikke slettet) kørsel på sagen."""
-        if self.has_case_access(az_ident, case_system, case_id):
-            return True
-        statement = select(ProcessRun.id).where(
-            ProcessRun.case_system == case_system,
-            ProcessRun.case_id == case_id,
-            ProcessRun.deleted_at.is_(None),
-            self.participant_clause(az_ident),
-        )
-        return self.db.exec(statement).first() is not None
-
     def may_act_on_step(self, az_ident: str, run_id: int, step_id: int | None) -> bool:
         """Om brugeren må handle på steppet.
 

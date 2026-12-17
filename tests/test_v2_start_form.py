@@ -254,13 +254,12 @@ def test_other_user_cannot_use_a_school_leaders_ref(client, user, sprog):
 
 
 def test_assigned_user_without_case_access_cannot_start(client, user, session, sprog):
-    """En deltager ser sagssiden og sin kørsel, men kan ikke starte, og intet oprettes."""
+    """En deltager ser sin kørsel, men hverken sagen eller startformularen, og intet oprettes."""
     outsider = "az70005"
     run_id = _start(client, user, {**VALID, "skoleleder": outsider}).json()["id"]
-    page = client.put(f"/api/v2/cases/sbsys/{CASE}", headers=user(outsider))
-    assert page.status_code == 200
-    assert [r["id"] for r in page.json()["runs"]] == [run_id]
-    assert page.json()["workflows"] == []
+    assert client.put(f"/api/v2/cases/sbsys/{CASE}", headers=user(outsider)).status_code == 404
+    assert client.get("/api/v2/cases", headers=user(outsider)).json()["items"] == []
+    assert _run(client, user, outsider, run_id)["id"] == run_id
     assert client.get(START_FORM, headers=user(outsider)).status_code == 404
     instances = len(mock_spiff_app._state["instances"])
     body = {"workflow": "sprog-plus", "formData": VALID}
