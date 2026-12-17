@@ -9,5 +9,21 @@
   },
   "kommentar_puf": {
     "ui:widget": "textarea"
+  },
+  "ui:outcome": {
+    "field": "beslutning_puf",
+    "values": {
+      "godkendt": {
+        "label": "Godkendt",
+        "kind": "positive"
+      },
+      "afvist": {
+        "label": "Afvist",
+        "kind": "negative"
+      }
+    },
+    "details": [
+      "f2_sagsnummer"
+    ]
   }
 }

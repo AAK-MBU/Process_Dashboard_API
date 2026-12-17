@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from app.models import Process, ProcessRun, ProcessStepRun, StepRunStatus
+from app.models.enums import ProcessRunStatus
 from app.models.v2 import (
     V2_STEP_STATUS,
     CountsRequest,
@@ -64,6 +65,13 @@ def current_step(steps: list[ProcessStepRun]) -> CurrentStep | None:
         name=chosen.step.name if chosen.step else None,
         status=V2_STEP_STATUS[chosen.status],
     )
+
+
+def run_outcome(run: ProcessRun, steps: list[ProcessStepRun]) -> dict | None:
+    """Kørslens udfald: seneste step med et udfald. None, til kørslen er gennemført."""
+    if run.status != ProcessRunStatus.COMPLETED:
+        return None
+    return next((s.outcome for s in reversed(steps) if s.outcome), None)
 
 
 class V2RunService:
@@ -163,6 +171,7 @@ class V2RunService:
                     case_id=run.case_id,
                     step_counts=counts,
                     current_step=current_step(steps),
+                    outcome=run_outcome(run, steps),
                     access=info[run.id],
                 )
             )
@@ -185,6 +194,7 @@ class V2RunService:
                     finished_at=step.finished_at,
                     can_rerun=step.can_rerun,
                     failure=step.failure,
+                    outcome=step.outcome,
                     icon=step_meta(step).get("icon"),
                     action_element=elements.get(step.id),
                 )

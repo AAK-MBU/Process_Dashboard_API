@@ -4,5 +4,18 @@
   },
   "kommentar_skoleleder": {
     "ui:widget": "textarea"
+  },
+  "ui:outcome": {
+    "field": "beslutning_skoleleder",
+    "values": {
+      "godkendt": {
+        "label": "Godkendt",
+        "kind": "positive"
+      },
+      "afvist": {
+        "label": "Afvist",
+        "kind": "negative"
+      }
+    }
   }
 }
