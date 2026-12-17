@@ -1,12 +1,17 @@
 {
   "ui:order": [
-    "dokument",
     "skoleleder",
+    "frist_skoleleder",
     "puf_gruppe",
+    "frist_puf",
+    "dokumenter",
     "kommentar"
   ],
   "skoleleder": {
     "ui:placeholder": "fx az12345"
+  },
+  "dokumenter": {
+    "ui:widget": "sbsys-documents"
   },
   "kommentar": {
     "ui:widget": "textarea"

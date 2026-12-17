@@ -90,6 +90,7 @@ def test_first_visit_creates_case_and_access_once(client, user, session, seeded)
         "case_id": "261901",
         "case_number": "SBSYS-26-A901",
         "enhed": "Skole A",
+        "navn": None,
         "run_count": 0,
         "latest_status": None,
         "latest_run_at": None,

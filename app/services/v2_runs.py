@@ -5,13 +5,22 @@ total, tællinger og facetter kun tæller kørsler, brugeren kan se.
 """
 
 from collections.abc import Sequence
+from datetime import date, datetime
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, literal_column
+from sqlalchemy import and_, func, literal_column, not_
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
-from app.models import Process, ProcessRun, ProcessStepRun, StepRunStatus
+from app.models import (
+    ParticipantAccess,
+    Process,
+    ProcessRun,
+    ProcessRunParticipant,
+    ProcessStepRun,
+    StepRunStatus,
+)
 from app.models.enums import ProcessRunStatus
 from app.models.v2 import (
     V2_STEP_STATUS,
@@ -33,6 +42,21 @@ from app.services.run_service import (
 
 if TYPE_CHECKING:
     from app.services.actions import ActionService
+
+# Statusser, hvor steppet venter på at blive løst (en tidsfrist kan overskrides).
+WAITING = (StepRunStatus.ACTION_REQUIRED, StepRunStatus.RUNNING)
+
+_DK = ZoneInfo("Europe/Copenhagen")
+
+
+def danish_today() -> date:
+    """Dagens dato i Danmark. Tidsfrister er datoer i dansk tid."""
+    return datetime.now(_DK).date()
+
+
+def step_overdue(step: ProcessStepRun, today: date) -> bool:
+    return step.status in WAITING and step.due_date is not None and step.due_date < today
+
 
 # Statusser, der gør et step til "det aktuelle", i prioriteret rækkefølge.
 _CURRENT_PRIORITY = (StepRunStatus.FAILED, StepRunStatus.ACTION_REQUIRED, StepRunStatus.RUNNING)
@@ -109,9 +133,66 @@ class V2RunService:
             sort_direction=params.sort_direction,
             include_deleted=False,
             include_neutralized=True,
-            sort=sort,
+            sort=sort and params.order_by != "deadline",
         )
+        statement = statement.where(*self.extra_conditions(params, az_ident))
+        if sort and params.order_by == "deadline":
+            descending = params.sort_direction == "desc"
+            latest = self.deadline_column()
+            statement = statement.order_by(
+                latest.desc() if descending else latest.asc(),
+                ProcessRun.id.desc() if descending else ProcessRun.id.asc(),
+            )
         return self.access.filter_statement(statement, az_ident)
+
+    @staticmethod
+    def deadline_column():
+        """Kørslens sidste tidsfrist (seneste ``due_date`` blandt dens steps)."""
+        return (
+            select(func.max(ProcessStepRun.due_date))
+            .where(ProcessStepRun.run_id == ProcessRun.id, ProcessStepRun.deleted_at.is_(None))
+            .correlate(ProcessRun)
+            .scalar_subquery()
+        )
+
+    def extra_conditions(self, params: RunFilterParams, az_ident: str) -> list:
+        """Filtre, kun v2 har: ``overdue`` (et ventende step med overskredet frist) og
+        ``my_tasks`` (et ventende step, der er tildelt en af brugerens principaler)."""
+        conditions = []
+        if params.overdue is not None:
+            overdue = (
+                select(ProcessStepRun.id)
+                .where(
+                    ProcessStepRun.run_id == ProcessRun.id,
+                    ProcessStepRun.deleted_at.is_(None),
+                    ProcessStepRun.status.in_(WAITING),
+                    ProcessStepRun.due_date.is_not(None),
+                    ProcessStepRun.due_date < danish_today(),
+                )
+                .exists()
+            )
+            conditions.append(overdue if params.overdue else not_(overdue))
+        if params.my_tasks is not None:
+            mine = (
+                select(ProcessStepRun.id)
+                .join(
+                    ProcessRunParticipant,
+                    and_(
+                        ProcessRunParticipant.run_id == ProcessStepRun.run_id,
+                        ProcessRunParticipant.step_id == ProcessStepRun.step_id,
+                    ),
+                )
+                .where(
+                    ProcessStepRun.run_id == ProcessRun.id,
+                    ProcessStepRun.deleted_at.is_(None),
+                    ProcessStepRun.status == StepRunStatus.ACTION_REQUIRED,
+                    ProcessRunParticipant.access == ParticipantAccess.ACT,
+                    self.access.active_participant(az_ident),
+                )
+                .exists()
+            )
+            conditions.append(mine if params.my_tasks else not_(mine))
+        return conditions
 
     @staticmethod
     def with_loading(statement):
@@ -149,9 +230,11 @@ class V2RunService:
 
     def to_rows(self, runs: Sequence[ProcessRun], az_ident: str) -> list[RunRow]:
         info = self.access.access_info(az_ident, runs)
+        today = danish_today()
         rows = []
         for run in runs:
             steps = live_steps(run)
+            dues = [step.due_date for step in steps if step.due_date]
             counts = {name: 0 for name in V2_STEP_STATUS.values()}
             for step in steps:
                 counts[V2_STEP_STATUS[step.status]] += 1
@@ -172,6 +255,8 @@ class V2RunService:
                     step_counts=counts,
                     current_step=current_step(steps),
                     outcome=run_outcome(run, steps),
+                    deadline=max(dues) if dues else None,
+                    overdue=any(step_overdue(step, today) for step in steps),
                     access=info[run.id],
                 )
             )
@@ -181,6 +266,7 @@ class V2RunService:
         self, runs: Sequence[ProcessRun], az_ident: str, actions: "ActionService"
     ) -> list[RunWithSteps]:
         elements = actions.action_elements(runs, az_ident)
+        today = danish_today()
         result = []
         for run, row in zip(runs, self.to_rows(runs, az_ident), strict=True):
             steps = [
@@ -195,6 +281,8 @@ class V2RunService:
                     can_rerun=step.can_rerun,
                     failure=step.failure,
                     outcome=step.outcome,
+                    due_date=step.due_date,
+                    overdue=step_overdue(step, today),
                     icon=step_meta(step).get("icon"),
                     action_element=elements.get(step.id),
                 )
@@ -232,7 +320,9 @@ class V2RunService:
                 include_neutralized=True,
                 sort=False,
             )
-            statement = select(func.count(ProcessRun.id)).where(base.whereclause, extra.whereclause)
+            statement = select(func.count(ProcessRun.id)).where(
+                base.whereclause, extra.whereclause, *self.extra_conditions(bucket, az_ident)
+            )
             result[name] = int(self.db.exec(statement).one())
         return result
 

@@ -1,6 +1,6 @@
 """ProcessStepRun models."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
 from sqlalchemy import JSON, Enum, Index, String, event
@@ -61,6 +61,10 @@ class ProcessStepRun(ProcessStepRunBase, TimestampsMixin, table=True):
         default=None,
         sa_column=Column(UnicodeJSON),
         description="What was decided in the step (see StepOutcome in app/models/v2.py)",
+    )
+    due_date: date | None = Field(
+        default=None,
+        description="Deadline for the step (a date in Danish time), from the start form",
     )
 
     run: Optional["ProcessRun"] = Relationship(back_populates="steps")

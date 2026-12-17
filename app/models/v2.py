@@ -5,7 +5,7 @@ Stepstatus i v2 bruger kontraktens ordforråd. Databasen gemmer v1's værdier, o
 ``skipped``. De øvrige værdier er ens.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -105,6 +105,10 @@ class StepV2(_Model):
     can_rerun: bool = False
     failure: dict[str, Any] | None = None
     outcome: StepOutcome | None = None
+    due_date: date | None = Field(default=None, description="Steppets tidsfrist")
+    overdue: bool = Field(
+        default=False, description="Steppet venter, og tidsfristen er overskredet"
+    )
     icon: str | None = None
     action_element: ActionElement | None = None
 
@@ -140,6 +144,10 @@ class RunRow(_Model):
     outcome: StepOutcome | None = Field(
         default=None, description="Gennemført kørsel: udfaldet af det seneste step med et udfald"
     )
+    deadline: date | None = Field(
+        default=None, description="Sidste tidsfrist blandt kørslens steps"
+    )
+    overdue: bool = Field(default=False, description="Et ventende step har overskredet sin frist")
     access: RunAccess = Field(default_factory=RunAccess)
 
 
@@ -152,6 +160,7 @@ class CaseV2(_Model):
     case_id: str
     case_number: str | None = None
     enhed: str | None = None
+    navn: str | None = None
     run_count: int = 0
     latest_status: ProcessRunStatus | None = None
     latest_run_at: datetime | None = None
@@ -230,8 +239,22 @@ class RunFilterParams(BaseModel):
     started_before: str | None = None
     finished_after: str | None = None
     finished_before: str | None = None
+    overdue: bool | None = None
+    my_tasks: bool | None = None
     order_by: str = "created_at"
     sort_direction: Literal["asc", "desc"] = "desc"
+
+
+class CaseDocumentPublic(_Model):
+    id: str
+    title: str
+    date: str | None = None
+
+
+class CaseDocuments(_Model):
+    """``GET /cases/{case_system}/{case_id}/documents``."""
+
+    documents: list[CaseDocumentPublic]
 
 
 class CountsRequest(BaseModel):

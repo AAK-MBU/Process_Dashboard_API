@@ -143,6 +143,9 @@ class Case(SQLModel, table=True):
     case_id: str = Field(max_length=100)
     case_number: str | None = Field(default=None, max_length=100, index=True)
     enhed: str | None = Field(default=None, max_length=255, index=True)
+    navn: str | None = Field(
+        default=None, max_length=255, description="Navnet på sagens primære part (barnet)"
+    )
     created_at: datetime = Field(default_factory=utc_now, nullable=False)
     created_by: str | None = Field(default=None, max_length=50)
     principals_synced_at: datetime | None = Field(
@@ -177,6 +180,7 @@ class MockCaseSystemCase(SQLModel, table=True):
     case_number: str = Field(max_length=100, index=True)
     enhed: str | None = Field(default=None, max_length=255)
     title: str | None = Field(default=None, max_length=255)
+    navn: str | None = Field(default=None, max_length=255)
     access: list[str] | None = Field(
         default=None,
         sa_column=Column(UnicodeJSON, nullable=True),
@@ -286,6 +290,7 @@ class MockCaseCreate(SQLModel):
     case_number: str = Field(min_length=1, max_length=100)
     enhed: str | None = None
     title: str | None = None
+    navn: str | None = Field(default=None, description="Navnet på sagens primære part (barnet)")
     access: list[str] = Field(default_factory=list, description="az-idents på sagen")
     groups: list[str] = Field(default_factory=list, description="Sikkerhedsgrupper på sagen")
 

@@ -52,11 +52,17 @@ def run_filter_params(
     started_before: str | None = Query(None),
     finished_after: str | None = Query(None),
     finished_before: str | None = Query(None),
+    overdue: bool | None = Query(
+        None, description="true: et ventende step har overskredet sin tidsfrist. false: ingen har"
+    ),
+    my_tasks: bool | None = Query(
+        None, description="true: et ventende step er tildelt en af brugerens principaler"
+    ),
     order_by: str = Query(
         "created_at",
         description=(
-            "Kolonne på kørslen, meta.<felt>, process_name, duration eller "
-            "step:<step_id>.status|started_at|finished_at"
+            "Kolonne på kørslen, meta.<felt>, process_name, duration, deadline (sidste "
+            "tidsfrist) eller step:<step_id>.status|started_at|finished_at"
         ),
     ),
     sort_direction: str = Query("desc", pattern="^(asc|desc)$"),

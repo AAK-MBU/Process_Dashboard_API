@@ -86,6 +86,10 @@ class RunAccessService:
             ),
         )
 
+    def active_participant(self, az_ident: str):
+        """Betingelse på ``ProcessRunParticipant``: en aktiv række for en af brugerens principaler."""
+        return self._active_participant(az_ident, _now())
+
     def _case_principal_match(self, az_ident: str):
         return principal_match(
             CasePrincipal.principal_type, CasePrincipal.principal, self.principals(az_ident)
