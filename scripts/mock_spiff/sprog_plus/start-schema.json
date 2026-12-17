@@ -46,15 +46,11 @@
     "dokumenter": {
       "type": "array",
       "title": "Dokumenter",
-      "description": "Dokumenterne fra sagen, der skal godkendes.",
+      "description": "Dokumenterne fra sagen, der skal godkendes. Vælg mindst ét.",
       "items": {
         "type": "string"
       },
-      "minItems": 1,
-      "uniqueItems": true,
-      "errorMessage": {
-        "minItems": "Vælg mindst ét dokument fra sagen."
-      }
+      "uniqueItems": true
     },
     "kommentar": {
       "type": "string",

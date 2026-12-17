@@ -457,16 +457,29 @@ class CaseService:
         return result
 
     def _check_documents(self, case: Case, form: form_cache.CachedForm, data: dict) -> None:
-        """Valgte dokumenter (felter med ``ui:widget: sbsys-documents``) skal ligge på sagen.
+        """Felter med ``ui:widget: sbsys-documents``: et påkrævet felt skal have mindst ét
+        dokument, og alle valgte dokumenter skal ligge på sagen. Kravet om mindst ét står her og
+        ikke som ``minItems`` i skemaet, fordi RJSF fylder en liste op til ``minItems`` med tomme
+        pladser.
 
         Raises:
-            StartFormInvalid: Et dokument findes ikke på sagen, eller listen kan ikke hentes
+            StartFormInvalid: Et påkrævet felt er tomt, et dokument findes ikke på sagen, eller
+                listen kan ikke hentes
         """
-        fields = [
+        required = set((form.schema or {}).get("required") or [])
+        names = [
             name
             for name, ui in (form.ui_schema or {}).items()
-            if isinstance(ui, dict) and ui.get("ui:widget") == DOCUMENTS_WIDGET and data.get(name)
+            if isinstance(ui, dict) and ui.get("ui:widget") == DOCUMENTS_WIDGET
         ]
+        empty = {
+            name: {"__errors": ["Vælg mindst ét dokument fra sagen."]}
+            for name in names
+            if name in required and not data.get(name)
+        }
+        if empty:
+            raise StartFormInvalid(empty)
+        fields = [name for name in names if data.get(name)]
         if not fields:
             return
         system = get_case_system(case.case_system, self.db)
