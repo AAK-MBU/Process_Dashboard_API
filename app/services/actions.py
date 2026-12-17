@@ -51,6 +51,7 @@ from app.models.v2 import (
 )
 from app.services import form_cache
 from app.services.access_service import RunAccessService
+from app.services.outcome import outcome_from_form
 from app.services.rerun_service import StepRerunError, rerun_step_run
 from app.services.v2_runs import live_steps, step_meta
 from app.validation.forms import to_error_schema, validate_form
@@ -291,6 +292,7 @@ class ActionService:
             return self._view(
                 run, step_run, ref.task_guid, form, form_data, ref.sub, to_error_schema(errors)
             )
+        outcome = outcome_from_form(form.schema, form.ui_schema, form_data, ref.sub)
         try:
             self.spiff.put_task(run.spiff_instance_id, ref.task_guid, form_data)
         except SpiffValidationError as e:
@@ -306,11 +308,13 @@ class ActionService:
             )
         except SpiffTaskError as e:
             if self._instance_status(run) == "error":
+                step_run.outcome = outcome
                 self._mark_failed(run, step_run, e.message, ref.sub)
                 return CloseResponse(
                     message=f"Opgaven blev sendt, men workflowet fejlede: {e.message}"
                 )
             raise
+        step_run.outcome = outcome
         instance_status = self._instance_status(run)
         if instance_status == "error":
             message = "Workflowet fejlede i Spiff efter afsendelsen."

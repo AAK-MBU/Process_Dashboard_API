@@ -91,15 +91,9 @@ class CaseService:
         )
 
     def _case_visible_clause(self, az_ident: str):
-        """EXISTS: sagsadgang ELLER aktiv deltager på en kørsel på sagen."""
-        via_access = self.access.case_access_clause(az_ident, Case.case_system, Case.case_id)
-        via_participant = exists().where(
-            ProcessRun.case_system == Case.case_system,
-            ProcessRun.case_id == Case.case_id,
-            ProcessRun.deleted_at.is_(None),
-            self.access.participant_clause(az_ident),
-        )
-        return or_(via_access, via_participant)
+        """EXISTS: en af brugerens principaler står på sagen. En deltager på en enkelt kørsel
+        ser kørslen (``GET /runs/{id}``), men ikke sagen."""
+        return self.access.case_access_clause(az_ident, Case.case_system, Case.case_id)
 
     def _case_columns(self, az_ident: str):
         where = self._visible_runs_where(az_ident)
@@ -198,7 +192,7 @@ class CaseService:
         case = self._find_case(case_system, case_id)
         if case is not None:
             self.sync_principals(case, system)
-            if not self.access.can_see_case(az_ident, case_system, case_id):
+            if not self.access.has_case_access(az_ident, case_system, case_id):
                 raise CaseAccessDenied()
             return case
 
@@ -209,9 +203,7 @@ class CaseService:
             data = system.client.get_case(case_id)
         except CaseNotFound as e:
             raise CaseAccessDenied() from e
-        if not self._covers(az_ident, principals) and not self.access.can_see_case(
-            az_ident, case_system, case_id
-        ):
+        if not self._covers(az_ident, principals):
             raise CaseAccessDenied()
         self.access.replace_case_principals(
             case_system, case_id, principals.users, principals.groups
@@ -298,7 +290,10 @@ class CaseService:
         self.db.refresh(case)
         return case
 
-    def workflows(self, case_system: str) -> list[WorkflowTypePublic]:
+    def workflows(self, case_system: str, case_id: str, az_ident: str) -> list[WorkflowTypePublic]:
+        """Workflowtyper, brugeren kan starte på sagen. Tom uden adgang til selve sagen."""
+        if not self.access.has_case_access(az_ident, case_system, case_id):
+            return []
         rows = self.db.exec(
             select(WorkflowType)
             .join(Process, Process.id == WorkflowType.process_id)
@@ -312,17 +307,20 @@ class CaseService:
     def _workflow_on_case(
         self, case_system: str, case_id: str, workflow_key: str, az_ident: str
     ) -> tuple[Case, WorkflowType]:
-        """Sagen (synlig for brugeren, principaler hentet igen) og workflowtypen.
+        """Sagen (principaler hentet igen) og workflowtypen, når brugeren må starte den.
+
+        Det kræver adgang til selve sagen. En deltager på én kørsel kan se sagssiden, men
+        arver ikke adgang til nye kørsler og kan derfor ikke starte dem.
 
         Raises:
-            CaseAccessDenied: Sagen er ukendt, eller brugeren kan ikke se den
+            CaseAccessDenied: Sagen er ukendt, eller brugeren har ikke sagsadgang
             UnknownWorkflow: Workflowtypen findes ikke for sagssystemet
         """
         case = self._find_case(case_system, case_id)
         if case is None:
             raise CaseAccessDenied()
         self.sync_principals(case)
-        if not self.access.can_see_case(az_ident, case_system, case_id):
+        if not self.access.has_case_access(az_ident, case_system, case_id):
             raise CaseAccessDenied()
         workflow = self.db.get(WorkflowType, workflow_key)
         if workflow is None or workflow.case_system != case_system:
@@ -433,7 +431,7 @@ class CaseService:
         fejler Spiff, rulles alt tilbage.
 
         Raises:
-            CaseAccessDenied: Sagen er ukendt, eller brugeren kan ikke se den
+            CaseAccessDenied: Sagen er ukendt, eller brugeren har ikke sagsadgang
             UnknownWorkflow: Workflowtypen findes ikke for sagssystemet
             StartFormInvalid: Startformularens data er ugyldige
             SpiffError: Spiff fejlede

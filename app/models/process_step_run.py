@@ -57,6 +57,11 @@ class ProcessStepRun(ProcessStepRunBase, TimestampsMixin, table=True):
     deleted_at: datetime | None = Field(
         default=None, index=True, description="Soft delete timestamp"
     )
+    outcome: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(UnicodeJSON),
+        description="What was decided in the step (see StepOutcome in app/models/v2.py)",
+    )
 
     run: Optional["ProcessRun"] = Relationship(back_populates="steps")
     step: Optional["ProcessStep"] = Relationship()
@@ -106,8 +111,9 @@ def set_started_at(mapper, connection, target):
 
 
 @event.listens_for(ProcessStepRun, "before_update")
-def reset_failure_on_rerun(mapper, connection, target):
-    """Clear failure information when status is set to PENDING or RUNNING."""
+def reset_result_on_rerun(mapper, connection, target):
+    """Clear failure and outcome when status is set to PENDING or RUNNING."""
     rerun_statuses = [StepRunStatus.PENDING, StepRunStatus.RUNNING]
     if target.status in rerun_statuses:
         target.failure = None
+        target.outcome = None

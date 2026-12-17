@@ -135,7 +135,7 @@ def test_overview_row_shape(client, user, seeded):
     assert set(item) == {
         "id", "process_id", "process_name", "entity_id", "entity_name", "status",
         "started_at", "finished_at", "created_at", "meta", "case_system", "case_id",
-        "step_counts", "current_step", "access",
+        "step_counts", "current_step", "outcome", "access",
     }  # fmt: skip
     assert item["current_step"] == {
         "index": 2,

@@ -75,6 +75,23 @@ class ActionElement(_Model):
     error: ActionError | None = None
 
 
+class OutcomeDetail(_Model):
+    label: str
+    value: str
+
+
+class StepOutcome(_Model):
+    """Hvad der blev besluttet i steppet. ``kind`` styrer farven, ``details`` er de felter
+    fra formularen, modellen har valgt at vise."""
+
+    value: str
+    label: str
+    kind: Literal["positive", "negative", "neutral"] = "neutral"
+    by: str | None = None
+    at: datetime | None = None
+    details: list[OutcomeDetail] = Field(default_factory=list)
+
+
 class StepV2(_Model):
     """Et step i en kørsel: v1's step-run-felter plus ikon og handlinger."""
 
@@ -87,6 +104,7 @@ class StepV2(_Model):
     finished_at: datetime | None = None
     can_rerun: bool = False
     failure: dict[str, Any] | None = None
+    outcome: StepOutcome | None = None
     icon: str | None = None
     action_element: ActionElement | None = None
 
@@ -119,6 +137,9 @@ class RunRow(_Model):
     case_id: str | None = None
     step_counts: dict[str, int] = Field(default_factory=dict)
     current_step: CurrentStep | None = None
+    outcome: StepOutcome | None = Field(
+        default=None, description="Gennemført kørsel: udfaldet af det seneste step med et udfald"
+    )
     access: RunAccess = Field(default_factory=RunAccess)
 
 
