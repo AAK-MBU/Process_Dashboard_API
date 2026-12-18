@@ -13,6 +13,10 @@ Kobling:
   tilbage til samme step, så historikken bevares). En kendt ``task_id``, der bliver klar
   igen (genforsøg efter fejl), bruger samme step-run og tæller ``rerun_count`` op.
 
+Rækkefølge: step-runnet gemmer Spiffs ``last_state_change`` for den tilstand, det viser
+(``spiff_last_state_change``, fra hændelsen eller ``task-info``). En tilstand med et ældre
+tidspunkt ignoreres, så en sent leveret hændelse ikke ruller en nyere status tilbage.
+
 Mapping fra Spiffs task-tilstand:
 
 - ``READY`` → ``action_required`` for menneskelige tasks (``UserTask``/``ManualTask``),
@@ -42,7 +46,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.models import (
@@ -94,25 +97,42 @@ class TaskState:
     task_type: str | None
     state: str
     message: str | None = None
+    last_state_change: float | None = None  # Spiffs tidspunkt for tilstandsskiftet (epoch)
 
 
 class StepStatusService:
-    """Sætter step- og kørselsstatus ud fra Spiff. Kalderen committer."""
+    """Sætter step- og kørselsstatus ud fra Spiff. Kalderen committer.
+
+    Servicen holder på de kørsler, den har ændret, til den slettes. Commit-eventet
+    beregner kørslens status ud fra de step-runs, der ligger i sessionen, og sessionen
+    holder kun svage referencer til uændrede objekter; derfor skal servicen leve, til
+    kalderen har committet.
+    """
 
     def __init__(self, db: Session):
         self.db = db
+        self.runs: list[ProcessRun] = []
 
     # --- Opslag ------------------------------------------------------------------------
 
     def run_for_instance(self, instance_id: Any) -> ProcessRun | None:
         if instance_id in (None, ""):
             return None
-        return self.db.exec(
+        run = self.db.exec(
             select(ProcessRun).where(
                 ProcessRun.spiff_instance_id == str(instance_id),
                 ProcessRun.deleted_at.is_(None),
             )
         ).first()
+        if run is not None:
+            self.keep(run)
+        return run
+
+    def keep(self, run: ProcessRun) -> None:
+        """Hold kørslen og alle dens step-runs i live til commit (se klassens docstring)."""
+        if run not in self.runs:
+            _ = list(run.steps)
+            self.runs.append(run)
 
     def _steps_by_spec(self, process_id: int | None) -> dict[str, ProcessStep]:
         if process_id is None:
@@ -231,12 +251,22 @@ class StepStatusService:
         state = (task.state or "").upper()
         if state not in _HANDLED_STATES or not task.task_id:
             return False
+        self.keep(run)
         step = self._steps_by_spec(run.process_id).get(normalize_task_spec(task.task_spec) or "")
         if step is None:
             return self._apply_unmapped(run, task, state)
         step_run = self._step_run_for(run, step, task.task_id, create=state != "CANCELLED")
         if step_run is None:
             return False
+        seen = step_run.spiff_last_state_change
+        if task.last_state_change is not None:
+            if seen is not None and task.last_state_change < seen:
+                # Ældre end den tilstand, step-runnet allerede viser (fx en hændelse, der
+                # kommer efter afstemningen).
+                return False
+            if seen != task.last_state_change:
+                step_run.spiff_last_state_change = task.last_state_change
+                self.db.add(step_run)
         if state == "READY":
             human = task.task_type is None or task.task_type in HUMAN_TASK_TYPES
             return self.mark_ready(run, step_run, human=human)
@@ -306,6 +336,7 @@ class StepStatusService:
         Returns:
             Om noget blev ændret.
         """
+        self.keep(run)
         specs = self._steps_by_spec(run.process_id)
         spiff_step_ids = {step.id for step in specs.values()}
         changed = False
@@ -336,19 +367,6 @@ class StepStatusService:
 
     # --- Hændelser ---------------------------------------------------------------------
 
-    def _stale(self, event: SpiffEvent) -> bool:
-        """Om en nyere hændelse for samme task allerede er behandlet."""
-        if not event.task_id or event.last_state_change is None:
-            return False
-        newest = self.db.exec(
-            select(func.max(SpiffEvent.last_state_change)).where(
-                SpiffEvent.task_id == event.task_id,
-                SpiffEvent.id != event.id,
-                SpiffEvent.processed_at.is_not(None),
-            )
-        ).one()
-        return newest is not None and newest > event.last_state_change
-
     def apply_event(self, event: SpiffEvent) -> bool:
         """Behandl en gemt hændelse. Ukendte instanser og typer ignoreres.
 
@@ -360,8 +378,6 @@ class StepStatusService:
             return False
         data = event.data or {}
         if event.type == "spiff.task":
-            if self._stale(event):
-                return False
             return self.apply_task(
                 run,
                 TaskState(
@@ -369,6 +385,7 @@ class StepStatusService:
                     task_spec=event.task_spec,
                     task_type=event.task_type,
                     state=event.state or "",
+                    last_state_change=event.last_state_change,
                 ),
             )
         if event.type == "spiff.workflow":

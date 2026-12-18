@@ -81,7 +81,8 @@ def store_and_apply(event: dict[str, Any]) -> bool:
         db.add(row)
         try:
             db.flush()
-            StepStatusService(db).apply_event(row)
+            service = StepStatusService(db)  # skal leve til commit (se StepStatusService)
+            service.apply_event(row)
             row.processed_at = naive_utc_now()
             db.add(row)
             db.commit()
@@ -151,6 +152,7 @@ def reconcile_run(
                     task_type=t.type,
                     state=(t.state or "").upper(),
                     message=error_message if (t.state or "").upper() == "ERROR" else None,
+                    last_state_change=t.last_state_change,
                 )
                 for t in tasks
             ],

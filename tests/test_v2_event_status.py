@@ -20,7 +20,7 @@ from app.models import (
 )
 from app.models.enums import ProcessRunStatus
 from app.services import spiff_sync
-from app.services.step_status import StepStatusService
+from app.services.step_status import StepStatusService, TaskState
 from tests.seed_helpers import seed_v2_demo
 
 EXECUTE = "/api/v2/actions/execute"
@@ -194,11 +194,12 @@ def test_unmapped_tasks_are_ignored_but_errors_show_on_the_last_step(session, fl
 
 def test_stale_event_does_not_override_a_newer_one(session, flow):
     inst = flow.spiff_instance_id
+    now = 1000.0
     spiff_sync.store_and_apply(
-        event(inst, task_id="a1", spec="task_anmodning", state="COMPLETED", changed=200.0)
+        event(inst, task_id="a1", spec="task_anmodning", state="COMPLETED", changed=now + 2)
     )
     spiff_sync.store_and_apply(
-        event(inst, task_id="a1", spec="task_anmodning", state="READY", changed=100.0)
+        event(inst, task_id="a1", spec="task_anmodning", state="READY", changed=now + 1)
     )
     assert _steps(session, flow.id)[0].status == StepRunStatus.SUCCESS
 
@@ -405,3 +406,55 @@ def test_admin_reconcile_endpoint(client, keys, session, flow, spiff):
         ).status_code
         == 403
     )
+
+
+def test_run_status_counts_steps_the_event_did_not_touch(session, flow):
+    """Kørslens status beregnes ud fra alle step-runs, også dem hændelsen ikke ændrer."""
+    steps = _steps(session, flow.id)
+    steps[0].status, steps[0].spiff_task_guid = StepRunStatus.SUCCESS, "a1"
+    steps[2].status, steps[2].spiff_task_guid = StepRunStatus.ACTION_REQUIRED, "f1"
+    session.add_all(steps)
+    session.commit()
+    spiff_sync.store_and_apply(
+        event(flow.spiff_instance_id, task_id="s1", spec="task_skoleleder", state="COMPLETED")
+    )
+    session.expire_all()
+    assert session.get(ProcessRun, flow.id).status == ProcessRunStatus.RUNNING
+
+
+def test_event_older_than_the_reconciled_state_is_ignored(session, flow):
+    """En hændelse, Spiff sender sent (fx efter en pause), ruller ikke afstemningen tilbage:
+    task-info's ``last_state_change`` gemmes på step-runnet og ordner hændelserne."""
+    run = session.get(ProcessRun, flow.id)
+    service = StepStatusService(session)
+    service.apply_task(run, TaskState("a1", "task_anmodning", "UserTask", "COMPLETED", None, 500.0))
+    session.commit()
+    del service
+    assert _steps(session, flow.id)[0].spiff_last_state_change == 500.0
+    inst = flow.spiff_instance_id
+    spiff_sync.store_and_apply(
+        event(inst, task_id="a1", spec="task_anmodning", state="READY", changed=400.0)
+    )
+    assert _steps(session, flow.id)[0].status == StepRunStatus.SUCCESS
+    # En nyere tilstand (genforsøg) gælder.
+    spiff_sync.store_and_apply(
+        event(inst, task_id="a1", spec="task_anmodning", state="READY", changed=600.0)
+    )
+    assert _steps(session, flow.id)[0].status == StepRunStatus.ACTION_REQUIRED
+
+
+def test_fast_ready_then_error_is_applied_in_order(session, flow):
+    """READY og ERROR inden for samme millisekund: begge anvendes."""
+    inst = flow.spiff_instance_id
+    for state, changed in (("READY", 1000.001), ("ERROR", 1000.002)):
+        spiff_sync.store_and_apply(
+            event(
+                inst,
+                task_id="k1",
+                spec="task_skoleleder",
+                state=state,
+                task_type="ScriptTask",
+                changed=changed,
+            )
+        )
+    assert _steps(session, flow.id)[1].status == StepRunStatus.FAILED

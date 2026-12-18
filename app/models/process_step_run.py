@@ -83,6 +83,10 @@ class ProcessStepRun(ProcessStepRunBase, TimestampsMixin, table=True):
         max_length=36,
         description="The Spiff task (task_id/guid) this step run stands for",
     )
+    spiff_last_state_change: float | None = Field(
+        default=None,
+        description="Spiff's time (epoch) of the task state the step run shows; orders events",
+    )
 
     run: Optional["ProcessRun"] = Relationship(back_populates="steps")
     step: Optional["ProcessStep"] = Relationship()

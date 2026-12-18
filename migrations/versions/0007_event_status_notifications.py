@@ -2,6 +2,8 @@
 
 - ``process_step_run.spiff_task_guid``: Spiff-tasken (``task_id``), step-runnet står for.
   Unik pr. kørsel (filtreret indeks, så rækker uden task er tilladt).
+- ``process_step_run.spiff_last_state_change``: Spiffs tidspunkt for den tilstand,
+  step-runnet viser; ældre hændelser ignoreres.
 - ``spiff_event``: hændelserne fra Spiffs event stream.
 - ``notification_rule``, ``notification_outbox`` og ``group_mailbox``.
 - Hver eksisterende proces får reglen ``step_ready`` → ``assignees``.
@@ -39,6 +41,7 @@ def _event_enum() -> sa.Enum:
 def upgrade() -> None:
     with op.batch_alter_table("process_step_run") as batch:
         batch.add_column(sa.Column("spiff_task_guid", sa.String(length=36), nullable=True))
+        batch.add_column(sa.Column("spiff_last_state_change", sa.Float(), nullable=True))
     op.create_index(
         "ux_process_step_run_spiff_task_guid",
         "process_step_run",
@@ -185,4 +188,5 @@ def downgrade() -> None:
     op.drop_table("spiff_event")
     op.drop_index("ux_process_step_run_spiff_task_guid", table_name="process_step_run")
     with op.batch_alter_table("process_step_run") as batch:
+        batch.drop_column("spiff_last_state_change")
         batch.drop_column("spiff_task_guid")
