@@ -139,6 +139,9 @@ class RunRow(_Model):
     meta: dict[str, Any] = Field(default_factory=dict)
     case_system: str | None = None
     case_id: str | None = None
+    started_by: str | None = Field(
+        default=None, description="az-ident på den, der startede kørslen"
+    )
     step_counts: dict[str, int] = Field(default_factory=dict)
     current_step: CurrentStep | None = None
     outcome: StepOutcome | None = Field(

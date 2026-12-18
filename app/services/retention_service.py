@@ -52,6 +52,7 @@ class DataRetentionService:
         # Neutralize sensitive fields
         run.entity_id = f"NEUTRALIZED_{run.id}"
         run.entity_name = None
+        run.started_by = None
 
         # Clear sensitive metadata but keep structure
         if run.meta:

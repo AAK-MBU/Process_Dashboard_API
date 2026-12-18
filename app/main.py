@@ -22,14 +22,17 @@ from app.db.database import create_db_and_tables
 from app.integrations.spiff_events import SpiffEventListener, SpiffEventStore
 from app.middleware.audit_middleware_asgi import AuditLogMiddleware
 from app.models.events import register_events
+from app.services import background, spiff_sync
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Opretter tabeller og events og starter Spiff-lytteren, når den er slået til.
+    """Opretter tabeller og events, starter Spiff-lytteren, når den er slået til, og
+    baggrundsjobbene (afstemning mod Spiff, afsendelse af notifikationer og fristjob).
 
     Lytterens buffer ligger på ``app.state.spiff_events`` (``None``, når
-    ``SPIFF_EVENTS_ENABLED`` er falsk).
+    ``SPIFF_EVENTS_ENABLED`` er falsk). Lytteren gemmer og behandler hver hændelse med
+    ``spiff_sync.store_and_apply`` før kvittering.
     """
     create_db_and_tables()
     register_events()
@@ -50,12 +53,15 @@ async def lifespan(app: FastAPI):
             settings.SPIFF_EVENTS_PORT,
             store,
             allowed_hosts=settings.SPIFF_EVENTS_ALLOWED_HOSTS,
+            handler=spiff_sync.store_and_apply,
         )
         await listener.start()
         app.state.spiff_events = store
+    jobs = background.start_jobs()
     try:
         yield
     finally:
+        await background.stop_jobs(jobs)
         if listener is not None:
             await listener.stop()
 

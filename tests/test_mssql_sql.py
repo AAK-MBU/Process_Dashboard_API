@@ -165,3 +165,56 @@ def test_migrations_build_the_model_schema_on_sqlite(tmp_path):
     with engine.begin() as conn:
         config.attributes["connection"] = conn
         command.downgrade(config, "base")
+
+
+def test_started_by_moves_from_meta_to_column_and_back(tmp_path):
+    """0008 flytter ``meta.started_by`` til kolonnen, og downgrade lægger den tilbage."""
+    import json
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import text
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'started_by.db'}")
+    config = Config(str(ROOT / "alembic.ini"))
+    config.attributes["configure_logger"] = False
+    config.stdout = io.StringIO()
+
+    def migrate(step, target):
+        with engine.begin() as conn:
+            config.attributes["connection"] = conn
+            step(config, target)
+
+    migrate(command.upgrade, "0007_event_status_notifications")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO process (id, name, meta, created_at, updated_at) "
+                "VALUES (1, 'P', '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            )
+        )
+        for run_id, meta in [
+            (1, {"enhed": "Skole A", "started_by": "az90001"}),
+            (2, {"enhed": "Skole B"}),
+        ]:
+            conn.execute(
+                text(
+                    "INSERT INTO process_run (id, process_id, entity_id, status, meta, "
+                    "is_neutralized, created_at, updated_at) VALUES (:id, 1, 'x', 'RUNNING', "
+                    ":meta, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ),
+                {"id": run_id, "meta": json.dumps(meta)},
+            )
+
+    migrate(command.upgrade, "0008_run_started_by")
+    with engine.connect() as conn:
+        rows = dict(
+            (r.id, (r.started_by, json.loads(r.meta)))
+            for r in conn.execute(text("SELECT id, started_by, meta FROM process_run"))
+        )
+    assert rows == {1: ("az90001", {"enhed": "Skole A"}), 2: (None, {"enhed": "Skole B"})}
+
+    migrate(command.downgrade, "0007_event_status_notifications")
+    with engine.connect() as conn:
+        meta = conn.execute(text("SELECT meta FROM process_run WHERE id = 1")).scalar_one()
+    assert json.loads(meta) == {"enhed": "Skole A", "started_by": "az90001"}

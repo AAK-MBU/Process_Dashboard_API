@@ -431,6 +431,23 @@ def _set_progress(db: Session, run: ProcessRun, statuses: list[StepRunStatus]) -
     db.commit()
 
 
+def _link_waiting_task(db: Session, spiff, run: ProcessRun, item: PlannedRun) -> None:
+    """Kobl det ventende step-run til instansens klare task (``spiff_task_guid``), som
+    lytteren/afstemningen ville have gjort."""
+    _, _, model = WORKFLOW_TYPES[item.process]
+    ready = spiff.list_ready_tasks(model, run.spiff_instance_id)
+    db.refresh(run)
+    for step_run in run.steps:
+        if step_run.status != StepRunStatus.ACTION_REQUIRED:
+            continue
+        spec = (step_run.step.meta or {}).get("spiff_task_spec") if step_run.step else None
+        task = next((t for t in ready if t.task_spec == spec), None)
+        if task is not None:
+            step_run.spiff_task_guid = task.guid
+            db.add(step_run)
+    db.commit()
+
+
 def _spiff_instance(spiff, item: PlannedRun) -> str | None:
     """Start en mock-Spiff-instans og spol den frem til kørslens ventende step."""
     if spiff is None or StepRunStatus.ACTION_REQUIRED not in item.progress:
@@ -554,6 +571,8 @@ def seed(db: Session, spiff=None) -> list[PlannedRun]:
         db.add(run)
         db.commit()
         _set_progress(db, run, item.progress)
+        if run.spiff_instance_id:
+            _link_waiting_task(db, spiff, run, item)
         for step, persona in item.assignments:
             access.add_participant(
                 run.id,

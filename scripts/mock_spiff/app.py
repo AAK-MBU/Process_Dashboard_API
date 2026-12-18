@@ -1,7 +1,8 @@
 """Mock af Spiff Arenas REST API: præcis de kald, ``app.integrations.spiff.SpiffClient`` laver.
 
 Modellerne og formularerne står i ``forms.py``. Hver instans gennemløber modellens
-tasks i rækkefølge; den første ufuldførte task er READY. Tilstanden ligger i hukommelsen
+tasks i rækkefølge; den første ufuldførte task er READY. ``task-info`` viser de nåede
+tasks (COMPLETED/READY); tasks efter en tidlig afslutning vises ikke, som i Spiff. Tilstanden ligger i hukommelsen
 og gemmes i ``MOCK_SPIFF_STATE_FILE``, hvis den er sat.
 
 Opfører sig som spiffworkflow-backend:
@@ -18,7 +19,11 @@ Opfører sig som spiffworkflow-backend:
 - Er ``MOCK_SPIFF_API_KEY`` sat, kræves ``SpiffWorkflow-Api-Key`` med den værdi eller en
   ``Authorization: Bearer``-header.
 - Testkrog: ``POST /mock/process-instances/{id}/fail-next-submit`` får næste afsendelse
-  til at fejle instansen (status ``error``), som når en scripttask fejler i Spiff.
+  til at fejle instansen (status ``error``), som når en scripttask fejler i Spiff: den
+  sendte task er COMPLETED, og scripttasken ``Task_send_brev`` står i ``task-info`` som
+  ERROR.
+- Testkrog: ``POST /mock/process-instances/{id}/terminate`` afslutter instansen som
+  terminering (status ``terminated``, den klare task CANCELLED).
 
     uvicorn app:app --port 8080        # fra scripts/mock_spiff
 """
@@ -98,6 +103,8 @@ def _new_instance(model: str, data: dict) -> str:
         "data": dict(data),
         "status": "not_started",
         "fail_next": False,
+        "reached": 0,
+        "error_task": False,
     }
     return instance_id
 
@@ -130,7 +137,19 @@ def _guid(instance_id: str, task_id: str) -> str:
 
 def _task_state(inst: dict, index: int) -> str:
     position = inst["position"]
-    return "COMPLETED" if index < position else "READY" if index == position else "FUTURE"
+    if index < position:
+        return "COMPLETED"
+    if index == position:
+        return "CANCELLED" if inst["status"] == "terminated" else "READY"
+    return "FUTURE"
+
+
+def _reached(inst: dict) -> int:
+    """Antal tasks, instansen er nået til (inkl. den klare)."""
+    count = inst.get("reached", inst["position"])
+    if inst["status"] in ("user_input_required", "terminated"):
+        count = max(count, inst["position"] + 1)
+    return min(count, len(MODELS[inst["model"]]))
 
 
 def _task_info_json(instance_id: str, inst: dict, index: int) -> dict:
@@ -292,7 +311,18 @@ def instance_show(modified_model: str, instance_id: str) -> dict:
 def task_info(modified_model: str, instance_id: str) -> list[dict]:
     _model(modified_model)
     inst = _instance(instance_id)
-    return [_task_info_json(instance_id, inst, i) for i in range(len(MODELS[inst["model"]]))]
+    tasks = [_task_info_json(instance_id, inst, i) for i in range(_reached(inst))]
+    if inst.get("error_task"):
+        tasks.append(
+            {
+                "guid": _guid(instance_id, "Task_send_brev"),
+                "bpmn_identifier": "Task_send_brev",
+                "bpmn_name": "Send brev",
+                "typename": "ScriptTask",
+                "state": "ERROR",
+            }
+        )
+    return tasks
 
 
 @app.get("/v1.0/tasks/{instance_id}/{task_guid}")
@@ -332,6 +362,9 @@ def put_task(instance_id: str, task_guid: str, data: dict = Body(default_factory
         if inst.get("fail_next"):
             inst["fail_next"] = False
             inst["status"] = "error"
+            inst["position"] += 1
+            inst["reached"] = inst["position"]
+            inst["error_task"] = True
             _save()
             return JSONResponse(
                 status_code=400,
@@ -341,6 +374,7 @@ def put_task(instance_id: str, task_guid: str, data: dict = Body(default_factory
                 },
             )
         inst["position"] += 1
+        inst["reached"] = inst["position"]
         end = spec.get("end_unless")
         if end and inst["data"].get(end["field"]) != end["equals"]:
             inst["position"] = len(MODELS[inst["model"]])
@@ -350,6 +384,15 @@ def put_task(instance_id: str, task_guid: str, data: dict = Body(default_factory
             return {"ok": True, "process_instance_id": int(instance_id)}
         _save()
         return {"next_task": _next_task_json(instance_id, inst, inst["position"])}
+
+
+@app.post("/mock/process-instances/{instance_id}/terminate")
+def terminate(instance_id: str) -> dict:
+    """Testkrog: terminér instansen (som Spiffs terminate)."""
+    with _lock:
+        _instance(instance_id)["status"] = "terminated"
+        _save()
+    return {"ok": True}
 
 
 @app.post("/mock/process-instances/{instance_id}/fail-next-submit")

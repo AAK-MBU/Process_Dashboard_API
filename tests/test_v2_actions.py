@@ -90,7 +90,7 @@ def test_submit_valid_closes_and_advances_steps(client, user, session, started):
         "pending",
         "pending",
     ]
-    assert run["steps"][1]["action_element"]["title"] == "Skolelederens godkendelse"
+    assert run["steps"][1]["action_element"]["title"] == "Godkendt af skoleleder"
     # Næste task viser kun sine egne felter, ikke data fra den forrige.
     next_view = client.post(
         EXECUTE, json={"ref": _action(run, 1)["ref"], "formData": {}}, headers=user("az90001")
@@ -154,11 +154,11 @@ def test_invisible_run_is_404(client, user, started):
 
 
 def test_spiff_unavailable(client, user, started):
+    """Lister kalder ikke Spiff; knappen vises ud fra databasen, og åbning giver 502."""
     app.dependency_overrides[get_spiff_client] = lambda: SpiffClient("http://127.0.0.1:9")
     run = client.get(f"/api/v2/runs/{started['id']}", headers=user("az90001")).json()
     element = run["steps"][0]["action_element"]
-    assert element["actions"] == []
-    assert element["error"]["type"] == "task_system_unavailable"
+    assert element["actions"][0]["label"] == "Åbn opgave"
     response = client.post(
         EXECUTE, json={"ref": _action(started, 0)["ref"]}, headers=user("az90001")
     )

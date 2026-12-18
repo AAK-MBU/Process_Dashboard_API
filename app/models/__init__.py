@@ -33,6 +33,20 @@ from app.models.api_key import (
 from app.models.audit_log import AuditLog, AuditLogPublic
 from app.models.base import TimestampsMixin
 from app.models.enums import ProcessRunStatus, StepRunStatus
+from app.models.notifications import (
+    GroupMailbox,
+    GroupMailboxRow,
+    NotificationEvent,
+    NotificationOutbox,
+    NotificationPublic,
+    NotificationRecipients,
+    NotificationRule,
+    NotificationRuleIn,
+    NotificationRulePublic,
+    OutboxStatus,
+    RecipientType,
+    SpiffEvent,
+)
 from app.models.process import Process, ProcessBase, ProcessCreate, ProcessPublic
 from app.models.process_run import (
     ProcessRun,
@@ -86,6 +100,19 @@ __all__ = [
     "normalize_az_ident",
     "normalize_group_key",
     "normalize_principal",
+    # Spiff-hændelser og notifikationer (v2)
+    "GroupMailbox",
+    "GroupMailboxRow",
+    "NotificationEvent",
+    "NotificationOutbox",
+    "NotificationPublic",
+    "NotificationRecipients",
+    "NotificationRule",
+    "NotificationRuleIn",
+    "NotificationRulePublic",
+    "OutboxStatus",
+    "RecipientType",
+    "SpiffEvent",
     # Audit Log
     "AuditLog",
     "AuditLogPublic",

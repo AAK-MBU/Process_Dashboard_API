@@ -3,7 +3,7 @@
 from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
-from sqlalchemy import JSON, Enum, Index, String, event
+from sqlalchemy import JSON, Enum, Index, String, event, text
 from sqlmodel import Column, Field, Relationship, SQLModel
 
 from app.models.base import TimestampsMixin
@@ -51,7 +51,19 @@ class ProcessStepRun(ProcessStepRunBase, TimestampsMixin, table=True):
     """ProcessStepRun database model."""
 
     __tablename__ = "process_step_run"
-    __table_args__ = (Index("ix_process_step_run_run_id_step_id", "run_id", "step_id"),)
+    __table_args__ = (
+        Index("ix_process_step_run_run_id_step_id", "run_id", "step_id"),
+        # Én Spiff-task = ét step-run. Filtreret, fordi SQL Server ellers kun tillader én NULL.
+        Index(
+            "ux_process_step_run_spiff_task_guid",
+            "run_id",
+            "spiff_task_guid",
+            unique=True,
+            mssql_where=text("spiff_task_guid IS NOT NULL"),
+            sqlite_where=text("spiff_task_guid IS NOT NULL"),
+            postgresql_where=text("spiff_task_guid IS NOT NULL"),
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     deleted_at: datetime | None = Field(
@@ -65,6 +77,15 @@ class ProcessStepRun(ProcessStepRunBase, TimestampsMixin, table=True):
     due_date: date | None = Field(
         default=None,
         description="Deadline for the step (a date in Danish time), from the start form",
+    )
+    spiff_task_guid: str | None = Field(
+        default=None,
+        max_length=36,
+        description="The Spiff task (task_id/guid) this step run stands for",
+    )
+    spiff_last_state_change: float | None = Field(
+        default=None,
+        description="Spiff's time (epoch) of the task state the step run shows; orders events",
     )
 
     run: Optional["ProcessRun"] = Relationship(back_populates="steps")

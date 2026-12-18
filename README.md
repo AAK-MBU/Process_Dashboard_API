@@ -204,13 +204,13 @@ Admin key only: `GET|PUT|DELETE /api/v2/runs/{id}/case`, `GET|POST /api/v2/runs/
 - **Outcome**: a task form can name its decision with `ui:outcome` at the top of its uiSchema: `{"field": "<field>", "values": {"<value>": {"label": "Afvist", "kind": "positive|negative|neutral"}}, "details": ["<field>", …]}`. When the task is submitted, the API stores `{value, label, kind, by, at, details: [{label, value}]}` in `process_step_run.outcome` (migration `0005`): the decision, who sent it (az-ident) and when, and only the fields listed in `details`, labelled with their schema titles. A value missing from `values` gets its option title and `neutral`. Without `ui:outcome`, or with an invalid one (logged), nothing is stored. A rerun clears it. API v2 returns it on each step, and a completed run gets `outcome` from its latest step with one. API v1 does not show it. RJSF ignores the key, so the form looks the same in Spiff.
 - **Deadlines**: a step with `meta.due_from_start_field` gets the date in that start form field as `process_step_run.due_date` (migration `0006`); an empty field gives no deadline. Deadlines are dates in Danish time. API v2 returns `due_date` and `overdue` (waiting, i.e. `action_required` or `running`, and past the date) per step, and `deadline` (the latest step deadline) and `overdue` per run. The model can require a date from today with `minimumDate: "today"`.
 - **Documents in start forms**: a start form field with `ui:widget: "sbsys-documents"` is a list of document ids from the case. The API checks that every chosen id is on the case (else 422) and sends only the ids to Spiff.
+- **Run starter**: the az-ident of the user who started a run in v2 is stored in `process_run.started_by` (migration `0008`, indexed) and returned as `started_by` on runs. It is cleared when a run is neutralized.
 - **Child's name**: the name of the case's primary party (SBSYS `PrimaryPart.Navn`) is stored on the case (`case.navn`, migration `0006`), returned as `navn` on the case and copied to `meta.navn` on runs started in the portal. Cases created before are filled in the next time they are opened.
-- **Ending early**: when Spiff reports the instance `complete` after a submitted task (e.g. a rejection that ends the flow), the remaining steps with a `spiff_task_spec` become `skipped`.
+- **Step status from Spiff** (`app/services/step_status.py`, migration `0007`): Spiff decides which step waits. The event stream listener and the reconciliation against Spiff's `task-info` call the same idempotent status functions. A run is found by `spiff_instance_id`, a step by `process_step.meta.spiff_task_spec` (multi-instance children `<id> [child]` belong to the same step), and a step run by `process_step_run.spiff_task_guid` (Spiff's `task_id`). One `task_id` is one step run: a new `task_id` for a step takes the step's empty step run from the start, or a new step run is created (the flow came back to the step; history is kept); a known `task_id` that becomes ready again (retry after an error) reuses its step run and counts `rerun_count`. The step run keeps Spiff's `last_state_change` of the state it shows (`spiff_last_state_change`); an older state (an event delivered late) is ignored. Task states map as `READY` → `action_required` for user/manual tasks and `running` for other tasks, `COMPLETED` → `completed`, `ERROR` → `failed`, `CANCELLED` → `cancelled`; `FUTURE`/`WAITING` change nothing. An `ERROR` on a task without a step (e.g. a hidden script task) fails the last completed Spiff step with the task id in `failure`, and clears again when that task completes. `spiff.workflow` "Workflow completed" (top level only) ends the run: Spiff steps without a task become `skipped`; "Workflow cancelled" (termination) makes the run `cancelled`. The API reconciles the instance right after its own calls to Spiff (start, submit), when "Åbn opgave" finds the task no longer ready, and in a background job every `SPIFF_RECONCILE_INTERVAL_SECONDS` for runs with open steps (`POST /api/v2/admin/runs/{id}/reconcile` does it on demand).
 - **Form validation** (`app/validation/forms.py`): Spiff does not validate task data on submit unless `SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA=true`, and then it only reports the first error in English. The API therefore validates before it submits, like RJSF 6.5 + ajv8 in Spiff Arena (draft-07, ajv-formats, ajv-errors `errorMessage`, `data-url`) plus Spiff's frontend rules (required boolean, `minimumDate`/`maximumDate` with "today" in Danish time, `date-range`, `numeric-range`). All errors come back at once as RJSF `extraErrors`, keyed by field path. The schema is the one Spiff gave when the task was opened (kept server-side per run, step run and task for at least the ref lifetime; fetched again on a miss), never one from the client. `tests/test_form_validation.py` runs the RJSF conformance suite (`tests/fixtures/conformance`, or `CONFORMANCE_DIR`).
-- **Submit outcome**: if Spiff still rejects the data (`task_data_validation_error`), its message is shown at the top of the form and a "validators disagree" warning is logged. If the process instance ends in `error`, the step is marked failed with Spiff's message (shown as `action_element.error`).
-- **Actions** are signed with `ACTION_REF_SECRET` (HS256, valid `ACTION_REF_TTL_SECONDS`, bound to the user). A waiting step with a ready Spiff human task offers "Åbn opgave"; a failed rerunnable step offers "Genstart step".
-- **Interim status sync:** when a task is submitted, the API marks the step completed and the next step with a `spiff_task_spec` as `action_required`; starting a workflow marks the first such step. How status should flow from Spiff to the API is not decided yet.
-- A mock Spiff for development lives in `scripts/mock_spiff/` (FastAPI, own Dockerfile) with the two demo models, their start messages and Danish forms. Like Spiff it accepts any data on submit; `SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA=true` emulates Spiff's single-message 400, `MOCK_SPIFF_API_KEY` requires `SpiffWorkflow-Api-Key`, and `POST /mock/process-instances/{id}/fail-next-submit` makes the next submit fail the instance.
+- **Submit outcome**: if Spiff still rejects the data (`task_data_validation_error`), its message is shown at the top of the form and a "validators disagree" warning is logged. Otherwise the outcome is stored and the run is reconciled at once, so the next task shows right away. If the process instance ends in `error`, the failed task in Spiff marks the step failed with Spiff's message (shown as `action_element.error`).
+- **Actions** are signed with `ACTION_REF_SECRET` (HS256, valid `ACTION_REF_TTL_SECONDS`, bound to the user). An `action_required` step run with a Spiff task (`spiff_task_guid`) offers "Åbn opgave" (title = the step's name; lists do not call Spiff); opening it fetches the task with its form from Spiff and answers 409 if Spiff has moved on. A failed rerunnable step offers "Genstart step".
+- A mock Spiff for development lives in `scripts/mock_spiff/` (FastAPI, own Dockerfile) with the two demo models, their start messages and Danish forms. Like Spiff it accepts any data on submit; `SPIFFWORKFLOW_BACKEND_VALIDATE_USER_TASK_DATA_AGAINST_SCHEMA=true` emulates Spiff's single-message 400, `MOCK_SPIFF_API_KEY` requires `SpiffWorkflow-Api-Key`, and `POST /mock/process-instances/{id}/fail-next-submit` makes the next submit fail the instance (the submitted task is `COMPLETED` and a script task `Task_send_brev` is `ERROR` in `task-info`), and `POST /mock/process-instances/{id}/terminate` terminates it.
 
 ### Setting up a workflow on a hosted API
 
@@ -1322,7 +1322,7 @@ CORS_ORIGINS=["http://localhost:3000","https://dashboard.company.com"]
 
 ### **Spiff Arena Event Stream**
 
-The API can receive Spiff Arena's event stream on a TCP port. The listener starts with the API when `SPIFF_EVENTS_ENABLED=true` and is off by default. It only collects events: it does not change runs or step runs.
+The API receives Spiff Arena's event stream on a TCP port and sets step status from it (see *Step status from Spiff* above). The listener starts with the API when `SPIFF_EVENTS_ENABLED=true` and is off by default. Every event is stored in `spiff_event` and applied in the same transaction before it is acknowledged; an event that cannot be stored (e.g. the database is down) is not acknowledged, the connection is closed and Spiff sends it again. An event that is stored but cannot be applied keeps the error in `spiff_event.error`. Events are applied one at a time, and the status functions hold a process-wide lock, so the API must run with **one uvicorn worker** (or the listener in its own single process).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -1330,10 +1330,13 @@ The API can receive Spiff Arena's event stream on a TCP port. The listener start
 | `SPIFF_EVENTS_HOST` | `0.0.0.0` | Address the listener binds |
 | `SPIFF_EVENTS_PORT` | `9020` | TCP port |
 | `SPIFF_EVENTS_ALLOWED_HOSTS` | `[]` | Host names or IPs allowed to connect (JSON array). Empty allows any container on the network |
-| `SPIFF_EVENTS_BUFFER_SIZE` | `2000` | Events kept in memory |
+| `SPIFF_EVENTS_BUFFER_SIZE` | `2000` | Events also kept in memory for `GET /api/v1/admin/spiff-events` |
 | `SPIFF_EVENTS_CAPTURE_FILE` | unset | JSONL file every event is appended to |
+| `SPIFF_EVENTS_RETENTION_DAYS` | `90` | Days events are kept in `spiff_event` (0 = forever); cleaned by the reconciliation job |
+| `SPIFF_RECONCILE_INTERVAL_SECONDS` | `300` | Reconcile runs with open steps against `task-info` (shortly after start-up, then at this interval; 0 = off; needs `SPIFF_URL`) |
+| `SPIFF_RECONCILE_BATCH_SIZE` | `200` | Runs per reconciliation round, least recently changed first |
 
-Point Spiff's backend at the API container on a Docker network they share:
+Point Spiff's backend at the API container on a Docker network only they share:
 
 ```yaml
 SPIFFWORKFLOW_BACKEND_EVENT_STREAM_HOST: "<api container name>"
@@ -1341,14 +1344,37 @@ SPIFFWORKFLOW_BACKEND_EVENT_STREAM_PORT: "9020"
 SPIFFWORKFLOW_BACKEND_EVENT_STREAM_ACK_ENABLED: "true"
 ```
 
-With `ACK_ENABLED`, Spiff opens with the line `SPIFF-ANALYTICS/2`, the listener answers `READY`, and every event is acknowledged with `ACK <id>` in order; Spiff resends events that were not acknowledged. Without it, events lost while the listener is down are not resent.
+With `ACK_ENABLED`, Spiff opens with the line `SPIFF-ANALYTICS/2`, the listener answers `READY`, and every event is acknowledged with `ACK <id>` in order (`NACK <reason>` for a line that is not a JSON object with an id; Spiff drops it). Spiff resends events that were not acknowledged. Without it, events lost while the listener is down are not resent; the reconciliation job catches up.
 
-Read the events with an admin key:
+Read the latest events with an admin key:
 
-- `GET /api/v1/admin/spiff-events?process_instance_id=&after_seq=&limit=&include_raw=` returns the listener's counters and the buffered events, oldest first. 404 when the listener is disabled.
-- `DELETE /api/v1/admin/spiff-events` empties the buffer.
+- `GET /api/v1/admin/spiff-events?process_instance_id=&after_seq=&limit=&include_raw=` returns the listener's counters and the events in the in-memory buffer, oldest first. 404 when the listener is disabled.
+- `DELETE /api/v1/admin/spiff-events` empties the buffer (not `spiff_event`).
 
-The buffer lives in the API process, so it assumes a single uvicorn worker and is empty after a restart. The port is not published; only containers on the same Docker network can connect.
+The port is not published; only containers on the same Docker network can connect.
+
+### **Notifications**
+
+The API mails the person who gets a task, with a link to the run in the portal (`<WORKFLOW_APP_URL>/?run=<run_id>`, never Spiff) and at most process, step, case number and deadline (no CPR, no child's name). `app/services/notifications.py`, migration `0007`.
+
+- **Events**: `step_ready` (a step became `action_required`, written in the same transaction as the status), `run_started` (to participants whose task is not ready yet), `due_soon` (at most `offset_days` days to the step's deadline, default 1), `overdue` (deadline passed while the step waits), `run_completed` (Spiff reported "Workflow completed").
+- **Rules** (`notification_rule`) per process and optionally one step: `recipients` is `assignees` (active participants with `act` on that step, the same as the `my_tasks` filter; an unassigned step mails no one), `run_starter` (`process_run.started_by`) or `address`. `case_worker` is rejected (case principals have no role yet). A new process gets `step_ready` → `assignees`; migration `0007` adds it to existing processes.
+- **Outbox** (`notification_outbox`): one row per recipient with a unique `dedup_key` (`event:run:step_run:type:recipient`, plus the deadline date for deadlines), so each message is written once; a status change that rolls back writes no mail. It is also the log of sent messages.
+- **Sender**: a background job sends pending rows with `smtplib` every `NOTIFY_SEND_INTERVAL_SECONDS`. A person's address is `<az-ident>@NOTIFY_EMAIL_DOMAIN`; a group's is its row in `group_mailbox`. Without an address the row fails at once with the reason. SMTP errors are retried after `NOTIFY_RETRY_BASE_SECONDS` · 2^(attempt−1) until `NOTIFY_MAX_ATTEMPTS`, then the row is `failed`. Rows are claimed with a conditional update, so two senders never send the same row. A failed mail never changes status in Spiff or the API.
+- **Deadline job**: daily at `NOTIFY_DEADLINE_TIME` (Danish time), and at start-up if that time has passed today.
+- **Admin** (admin key): `GET`/`PUT /api/v2/admin/processes/{id}/notification-rules` (PUT replaces the list), `GET /api/v2/admin/notifications?status=&run_id=&event=&limit=&offset=`, `POST /api/v2/admin/notifications/{id}/resend` (failed rows only), `GET`/`PUT /api/v2/admin/group-mailboxes`, `DELETE /api/v2/admin/group-mailboxes/{group_key}`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NOTIFICATIONS_ENABLED` | `false` | Write to the outbox and run the sender and deadline job |
+| `MAIL_SENDER` | unset | From address |
+| `SMTP_SERVER` / `SMTP_PORT` | unset / `25` | SMTP server (plain SMTP, as the RPA processes) |
+| `NOTIFY_REDIRECT_TO` | unset | Send every mail to this address instead; the body names the real recipient (dev/test) |
+| `NOTIFY_EMAIL_DOMAIN` | unset | Domain for `<az-ident>@<domain>`; unset = a person's address cannot be found |
+| `NOTIFY_SEND_INTERVAL_SECONDS` | `30` | How often the sender runs |
+| `NOTIFY_MAX_ATTEMPTS` | `5` | Attempts before a row is `failed` |
+| `NOTIFY_RETRY_BASE_SECONDS` | `60` | First retry delay; doubles per attempt |
+| `NOTIFY_DEADLINE_TIME` | `07:00` | Time of the daily deadline job (Europe/Copenhagen) |
 
 ### **Docker Environment**
 

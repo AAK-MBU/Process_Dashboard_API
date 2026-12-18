@@ -131,9 +131,11 @@ def test_instance_error_marks_step_failed(client, user, session, started, spiff)
         "message": "Opgaven blev sendt, men workflowet fejlede: "
         "Error evaluating script task 'send_brev': SBSYS svarede ikke",
     }
+    # Scripttasken uden step fejlede i Spiff; fejlen vises på det sendte step.
     step = _step(session, started)
     assert step.status == StepRunStatus.FAILED
-    assert step.failure["error"] == "spiff_instance_error"
+    assert step.failure["error"] == "spiff_task_error"
+    assert step.failure["task_spec"] == "Task_send_brev"
     run = client.get(f"/api/v2/runs/{started['id']}", headers=user("az90001")).json()
     assert run["status"] == "failed"
     element = run["steps"][0]["action_element"]
@@ -142,7 +144,7 @@ def test_instance_error_marks_step_failed(client, user, session, started, spiff)
     assert element["actions"] == []
 
 
-def test_valid_submit_keeps_interim_status_sync(client, user, session, started):
+def test_valid_submit_reconciles_the_next_step(client, user, session, started):
     view = _open(client, user, started)
     assert _submit(client, user, view, VALID).json() == {
         "type": "close",

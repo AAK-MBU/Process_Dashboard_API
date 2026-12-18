@@ -105,6 +105,7 @@ class SpiffTask:
     form_schema: dict[str, Any] = field(default_factory=dict)
     form_ui_schema: dict[str, Any] = field(default_factory=dict)
     data: dict[str, Any] = field(default_factory=dict)
+    last_state_change: float | None = None
 
     @property
     def is_ready_human_task(self) -> bool:
@@ -135,6 +136,7 @@ def _task_from_json(raw: dict[str, Any]) -> SpiffTask:
     )
     if not guid or not spec:
         raise SpiffError("Spiff task without id or BPMN identifier")
+    changed = properties.get("last_state_change") if isinstance(properties, dict) else None
     return SpiffTask(
         guid=str(guid),
         task_spec=str(spec),
@@ -144,6 +146,7 @@ def _task_from_json(raw: dict[str, Any]) -> SpiffTask:
         form_schema=raw.get("form_schema") or {},
         form_ui_schema=raw.get("form_ui_schema") or {},
         data=raw.get("data") or {},
+        last_state_change=float(changed) if isinstance(changed, int | float) else None,
     )
 
 
@@ -300,12 +303,17 @@ class SpiffClient:
         body = self._json(self._request("GET", SpiffPaths.instance(model, instance_id)))
         return str(body.get("status")) if isinstance(body, dict) and body.get("status") else None
 
-    def list_ready_tasks(self, model: str, instance_id: str) -> list[SpiffTask]:
-        """Instansens tasks, der venter på en person (READY user/manual tasks)."""
+    def list_tasks(self, model: str, instance_id: str) -> list[SpiffTask]:
+        """Instansens tasks med tilstand fra ``task-info`` (Spiff udelader LIKELY/MAYBE),
+        ældste tilstandsskift først."""
         body = self._json(self._request("GET", SpiffPaths.instance_tasks(model, instance_id)))
         items = body if isinstance(body, list) else body.get("results", [])
         tasks = [_task_from_json(item) for item in items if isinstance(item, dict)]
-        return [task for task in tasks if task.is_ready_human_task]
+        return sorted(tasks, key=lambda t: t.last_state_change or 0.0)
+
+    def list_ready_tasks(self, model: str, instance_id: str) -> list[SpiffTask]:
+        """Instansens tasks, der venter på en person (READY user/manual tasks)."""
+        return [task for task in self.list_tasks(model, instance_id) if task.is_ready_human_task]
 
     def get_task(self, instance_id: str, task_guid: str) -> SpiffTask:
         """En task med formularskema, UI-skema og data.

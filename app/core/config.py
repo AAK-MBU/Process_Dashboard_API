@@ -127,6 +127,29 @@ class Settings(BaseSettings):
     SPIFF_EVENTS_CAPTURE_FILE: str | None = Field(
         default=None, description="Optional JSONL file every received event is appended to"
     )
+    SPIFF_EVENTS_RETENTION_DAYS: int = Field(
+        default=90, description="Days events are kept in spiff_event; 0 keeps them forever"
+    )
+    # Reconciliation against Spiff's task-info for runs with open steps (0 = off). Runs once
+    # shortly after start-up and then at this interval. Needs SPIFF_URL.
+    SPIFF_RECONCILE_INTERVAL_SECONDS: int = Field(default=300)
+    SPIFF_RECONCILE_BATCH_SIZE: int = Field(default=200)
+
+    # --- Notifications (mail via SMTP, see app/services/notifications.py) ---------------
+    NOTIFICATIONS_ENABLED: bool = Field(default=False)
+    MAIL_SENDER: str | None = Field(default=None)
+    SMTP_SERVER: str | None = Field(default=None)
+    SMTP_PORT: int = Field(default=25)
+    # All mails go to this address instead (dev/test); the body names the real recipient.
+    NOTIFY_REDIRECT_TO: str | None = Field(default=None)
+    # az-ident -> "<ident>@<domain>". Unset: a person's address cannot be found and the
+    # message fails.
+    NOTIFY_EMAIL_DOMAIN: str | None = Field(default=None)
+    NOTIFY_SEND_INTERVAL_SECONDS: int = Field(default=30)
+    NOTIFY_MAX_ATTEMPTS: int = Field(default=5)
+    NOTIFY_RETRY_BASE_SECONDS: int = Field(default=60)
+    # Local time (Europe/Copenhagen) the daily deadline job (due_soon/overdue) runs.
+    NOTIFY_DEADLINE_TIME: str = Field(default="07:00", pattern=r"^\d{2}:\d{2}$")
 
 
 # Global settings instance
