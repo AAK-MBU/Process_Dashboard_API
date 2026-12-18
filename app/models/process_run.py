@@ -82,6 +82,12 @@ class ProcessRun(ProcessRunBase, TimestampsMixin, table=True):
     spiff_instance_id: str | None = Field(
         default=None, max_length=100, description="Id på kørslens procesinstans i Spiff"
     )
+    started_by: str | None = Field(
+        default=None,
+        max_length=50,
+        index=True,
+        description="az-ident på den, der startede kørslen i API v2",
+    )
     deleted_at: datetime | None = Field(
         default=None, index=True, description="Soft delete timestamp"
     )

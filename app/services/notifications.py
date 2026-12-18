@@ -9,7 +9,7 @@ samme besked kun oprettes én gang. Er ``NOTIFICATIONS_ENABLED`` falsk, skrives 
 Modtagere:
 
 - ``assignees``: aktive deltagere med ``act`` på netop steppet (som filtret ``my_tasks``).
-- ``run_starter``: ``process_run.meta["started_by"]``.
+- ``run_starter``: ``process_run.started_by``.
 - ``address``: reglens faste adresse.
 - ``case_worker`` understøttes ikke endnu og giver ingen modtagere.
 
@@ -169,7 +169,7 @@ def _recipients(
             found.extend(assignees(db, run.id, step_id))
         return list(dict.fromkeys(found))
     if rule.recipients == NotificationRecipients.RUN_STARTER:
-        starter = (run.meta or {}).get("started_by")
+        starter = run.started_by
         return [(RecipientType.USER, str(starter))] if starter else []
     if rule.recipients == NotificationRecipients.ADDRESS and rule.address:
         return [(RecipientType.ADDRESS, rule.address)]

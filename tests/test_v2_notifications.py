@@ -68,7 +68,7 @@ def flow(world, session):
     )
     run = session.get(ProcessRun, run_id)
     run.spiff_instance_id = "77"
-    run.meta = {**run.meta, "started_by": "az10001"}
+    run.started_by = "az10001"
     session.add(run)
     session.commit()
     return run

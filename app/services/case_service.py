@@ -565,11 +565,11 @@ class CaseService:
             process_id=process.id,
             case_system=case_system,
             case_id=case_id,
+            started_by=az_ident,
             meta={
                 "enhed": case.enhed,
                 "case_number": case.case_number,
                 "workflow": workflow.key,
-                "started_by": az_ident,
                 **({"navn": case.navn} if case.navn else {}),
             },
         )

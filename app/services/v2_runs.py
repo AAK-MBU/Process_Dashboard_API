@@ -252,6 +252,7 @@ class V2RunService:
                     meta=run.meta or {},
                     case_system=run.case_system,
                     case_id=run.case_id,
+                    started_by=run.started_by,
                     step_counts=counts,
                     current_step=current_step(steps),
                     outcome=run_outcome(run, steps),

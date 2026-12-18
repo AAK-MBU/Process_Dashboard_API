@@ -134,7 +134,7 @@ def test_overview_row_shape(client, user, seeded):
     item = client.get(f"{OVERVIEW}?q=emma", headers=user("az90001")).json()["items"][0]
     assert set(item) == {
         "id", "process_id", "process_name", "entity_id", "entity_name", "status",
-        "started_at", "finished_at", "created_at", "meta", "case_system", "case_id",
+        "started_at", "finished_at", "created_at", "meta", "case_system", "case_id", "started_by",
         "step_counts", "current_step", "outcome", "deadline", "overdue", "access",
     }  # fmt: skip
     assert item["current_step"] == {

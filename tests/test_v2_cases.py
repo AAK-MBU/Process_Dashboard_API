@@ -178,8 +178,11 @@ def test_start_run_creates_run_with_spiff_instance(client, user, session, seeded
     assert action["title"] == "Anmodning oprettet"  # stepets navn; lister kalder ikke Spiff
     assert action["actions"][0]["label"] == "Åbn opgave"
     assert action["actions"][0]["expects"] == "view"
+    assert run["started_by"] == "az90001"
+    assert "started_by" not in run["meta"]
     stored = session.get(ProcessRun, run["id"])
     assert stored.spiff_instance_id
+    assert stored.started_by == "az90001"
     page = client.put("/api/v2/cases/sbsys/261901", headers=user("az90011")).json()
     assert page["case"]["run_count"] == 1 and page["case"]["latest_status"] == "running"
 
