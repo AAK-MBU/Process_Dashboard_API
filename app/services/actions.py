@@ -1,10 +1,11 @@
 """Handlinger på steps i API v2 (kontraktens afsnit 6).
 
-Et step kobles til en Spiff-task via ``process_step.meta.spiff_task_spec`` (BPMN-id'et
-på tasken). Regler for ``action_element``:
+Et step-run står for én Spiff-task (``process_step_run.spiff_task_guid``), som lytteren
+til Spiffs event stream eller afstemningen har sat (``app/services/step_status.py``).
+Regler for ``action_element``:
 
-- ``action_required`` og en klar (READY) menneskelig Spiff-task med samme BPMN-id →
-  handlingen "Åbn opgave" (``open_task``, forventer en ``view``).
+- ``action_required`` med en Spiff-task → handlingen "Åbn opgave" (``open_task``,
+  forventer en ``view``). Lister kalder ikke Spiff; tasken tjekkes, når den åbnes.
 - ``failed`` med ``can_rerun`` (og genstarter tilbage) → "Genstart step" (``rerun``,
   sekundær, forventer ``close``).
 - ellers et element med titel og beskrivelse uden handlinger, eller ``null``.
@@ -17,12 +18,9 @@ Afsendelse af en task:
 2. Gyldige data sendes til Spiff. Afviser Spiff dem alligevel
    (``task_data_validation_error``), vises Spiffs tekst øverst i formularen, og der logges
    en advarsel, fordi de to valideringer er uenige.
-3. Fejler procesinstansen (fejlsvar fra Spiff eller status ``error`` bagefter), markeres
-   steppet som fejlet med Spiffs fejltekst.
-
-**Midlertidig statussynkronisering:** Ellers sætter API'et selv steppet til fuldført og
-næste step med en ``spiff_task_spec`` til ``action_required``. Hvordan status skal gå fra
-Spiff til API'et, er ikke besluttet; indtil da er dette den eneste kobling.
+3. Udfaldet gemmes på step-runnet, og kørslen afstemmes straks mod Spiffs ``task-info``
+   (``spiff_sync.reconcile_run``), så næste opgave vises med det samme. Status kommer
+   altid fra Spiff, også når procesinstansen fejler.
 """
 
 import logging
@@ -30,7 +28,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import anyio.from_thread
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.core.action_ref import ActionKind, ActionRef, sign_action_ref
 from app.integrations.spiff import (
@@ -40,7 +38,7 @@ from app.integrations.spiff import (
     SpiffTaskError,
     SpiffValidationError,
 )
-from app.models import ProcessRun, ProcessStepRun, StepRunStatus, WorkflowType
+from app.models import ProcessRun, ProcessStepRun, StepRunStatus
 from app.models.v2 import (
     Action,
     ActionElement,
@@ -53,7 +51,9 @@ from app.services import form_cache
 from app.services.access_service import RunAccessService
 from app.services.outcome import outcome_from_form
 from app.services.rerun_service import StepRerunError, rerun_step_run
-from app.services.v2_runs import live_steps, step_meta
+from app.services.spiff_sync import reconcile_quietly
+from app.services.step_status import spiff_model_for
+from app.services.v2_runs import live_steps
 from app.validation.forms import to_error_schema, validate_form
 
 logger = logging.getLogger(__name__)
@@ -103,80 +103,37 @@ class ActionService:
 
     def spiff_model_for(self, run: ProcessRun) -> str | None:
         """Spiff-modellen for kørslens proces (fra ``workflow_type``)."""
-        if run.process_id is None:
-            return None
-        statement = select(WorkflowType.spiff_model).where(
-            WorkflowType.process_id == run.process_id
-        )
-        if run.case_system:
-            statement = statement.where(WorkflowType.case_system == run.case_system)
-        return self.db.exec(statement).first()
-
-    def _ready_tasks(self, run: ProcessRun) -> list[SpiffTask]:
-        model = self.spiff_model_for(run)
-        if not model or not run.spiff_instance_id:
-            return []
-        return self.spiff.list_ready_tasks(model, run.spiff_instance_id)
+        return spiff_model_for(self.db, run)
 
     # --- action_element pr. step ------------------------------------------------------
 
     def action_elements(
         self, runs: Sequence[ProcessRun], az_ident: str
     ) -> dict[int, ActionElement | None]:
-        """``action_element`` pr. step-run-id for kørslerne. Spiff kaldes kun for kørsler
-        med et ventende step, der er koblet til en Spiff-task."""
+        """``action_element`` pr. step-run-id for kørslerne. Spiff kaldes ikke."""
         result: dict[int, ActionElement | None] = {}
         for run in runs:
-            steps = live_steps(run)
-            needs_spiff = any(
-                s.status == StepRunStatus.ACTION_REQUIRED and step_meta(s).get("spiff_task_spec")
-                for s in steps
-            )
-            tasks: list[SpiffTask] = []
-            spiff_error: str | None = None
-            if needs_spiff:
-                try:
-                    tasks = self._ready_tasks(run)
-                except SpiffError as e:
-                    logger.warning("Spiff ready tasks for run %s failed: %s", run.id, e)
-                    spiff_error = "Opgavesystemet svarer ikke. Prøv igen senere."
-            for step in steps:
-                result[step.id] = self._element(run, step, tasks, spiff_error, az_ident)
+            for step in live_steps(run):
+                result[step.id] = self._element(run, step, az_ident)
         return result
 
     def _element(
-        self,
-        run: ProcessRun,
-        step: ProcessStepRun,
-        tasks: list[SpiffTask],
-        spiff_error: str | None,
-        az_ident: str,
+        self, run: ProcessRun, step: ProcessStepRun, az_ident: str
     ) -> ActionElement | None:
         name = step.step.name if step.step else f"Step {step.step_index}"
         if step.status == StepRunStatus.ACTION_REQUIRED:
-            spec = step_meta(step).get("spiff_task_spec")
-            task = next((t for t in tasks if spec and t.task_spec == spec), None)
-            if task and not self.access.may_act_on_step(az_ident, run.id, step.step_id):
-                return ActionElement(
-                    title=task.title or name, description="Opgaven er tildelt en anden."
-                )
-            if task:
+            if step.spiff_task_guid and run.spiff_instance_id:
+                if not self.access.may_act_on_step(az_ident, run.id, step.step_id):
+                    return ActionElement(title=name, description="Opgaven er tildelt en anden.")
                 ref = sign_action_ref(
-                    ActionRef(run.id, step.id, ActionKind.OPEN_TASK, az_ident, task.guid)
+                    ActionRef(run.id, step.id, ActionKind.OPEN_TASK, az_ident, step.spiff_task_guid)
                 )
                 return ActionElement(
-                    title=task.title or name,
+                    title=name,
                     description="Opgaven venter på at blive udført.",
                     actions=[Action(ref=ref, label="Åbn opgave", style="primary", expects="view")],
                 )
-            error = (
-                ActionError(type="task_system_unavailable", description=spiff_error)
-                if spiff_error
-                else None
-            )
-            return ActionElement(
-                title=name, description="Steppet venter på en handling.", error=error
-            )
+            return ActionElement(title=name, description="Steppet venter på en handling.")
         if step.status == StepRunStatus.FAILED:
             failure = step.failure or {}
             message = str(failure.get("message") or failure.get("error") or "Steppet fejlede.")
@@ -228,11 +185,15 @@ class ActionService:
             return self._submit_task(run, step_run, ref, form_data)
         return self._rerun(step_run)
 
-    def _require_open(self, run: ProcessRun, step_run: ProcessStepRun) -> None:
-        if step_run.status != StepRunStatus.ACTION_REQUIRED or not run.spiff_instance_id:
-            raise ActionRejected(
-                "Opgaven er allerede løst eller venter ikke længere. Genindlæs siden."
-            )
+    _GONE = "Opgaven er allerede løst eller venter ikke længere. Genindlæs siden."
+
+    def _require_open(self, run: ProcessRun, step_run: ProcessStepRun, ref: ActionRef) -> None:
+        if (
+            step_run.status != StepRunStatus.ACTION_REQUIRED
+            or not run.spiff_instance_id
+            or step_run.spiff_task_guid != ref.task_guid
+        ):
+            raise ActionRejected(self._GONE)
 
     def _view(
         self,
@@ -271,8 +232,12 @@ class ActionService:
         return task, form
 
     def _open_task(self, run: ProcessRun, step_run: ProcessStepRun, ref: ActionRef) -> ViewResponse:
-        self._require_open(run, step_run)
+        self._require_open(run, step_run, ref)
         task, form = self._fetch_form(run, step_run, ref.task_guid)
+        if (task.state or "READY").upper() != "READY":
+            # Spiff er nået videre, end databasen viser: afstem, og bed om genindlæsning.
+            reconcile_quietly(self.db, self.spiff, run.id)
+            raise ActionRejected(self._GONE)
         form_data = filter_form_data(task.form_schema, task.data)
         return self._view(run, step_run, ref.task_guid, form, form_data, ref.sub)
 
@@ -283,7 +248,7 @@ class ActionService:
         ref: ActionRef,
         form_data: dict[str, Any],
     ) -> ViewResponse | CloseResponse:
-        self._require_open(run, step_run)
+        self._require_open(run, step_run, ref)
         form = form_cache.get(run.id, step_run.id, ref.task_guid)
         if form is None:
             _, form = self._fetch_form(run, step_run, ref.task_guid)
@@ -293,6 +258,7 @@ class ActionService:
                 run, step_run, ref.task_guid, form, form_data, ref.sub, to_error_schema(errors)
             )
         outcome = outcome_from_form(form.schema, form.ui_schema, form_data, ref.sub)
+        run_id, step_run_id = run.id, step_run.id
         try:
             self.spiff.put_task(run.spiff_instance_id, ref.task_guid, form_data)
         except SpiffValidationError as e:
@@ -308,21 +274,22 @@ class ActionService:
             )
         except SpiffTaskError as e:
             if self._instance_status(run) == "error":
-                step_run.outcome = outcome
-                self._mark_failed(run, step_run, e.message, ref.sub)
+                reconcile_quietly(
+                    self.db,
+                    self.spiff,
+                    run_id,
+                    submitted=(step_run_id, outcome, ref.sub),
+                    error_message=e.message,
+                )
                 return CloseResponse(
                     message=f"Opgaven blev sendt, men workflowet fejlede: {e.message}"
                 )
             raise
-        step_run.outcome = outcome
         instance_status = self._instance_status(run)
+        reconcile_quietly(self.db, self.spiff, run_id, submitted=(step_run_id, outcome, ref.sub))
         if instance_status == "error":
             message = "Workflowet fejlede i Spiff efter afsendelsen."
-            self._mark_failed(run, step_run, message, ref.sub)
             return CloseResponse(message=f"Opgaven blev sendt, men workflowet fejlede: {message}")
-        self.advance_after_task(
-            run, step_run, ref.sub, instance_complete=instance_status == "complete"
-        )
         return CloseResponse(message="Opgaven er sendt.")
 
     def _instance_status(self, run: ProcessRun) -> str | None:
@@ -335,52 +302,6 @@ class ActionService:
         except SpiffError as e:
             logger.warning("Could not read Spiff instance status for run %s: %s", run.id, e)
             return None
-
-    def _mark_failed(
-        self, run: ProcessRun, step_run: ProcessStepRun, message: str, az_ident: str
-    ) -> None:
-        """Steppet fejlede, fordi procesinstansen i Spiff fejlede."""
-        step_run.status = StepRunStatus.FAILED
-        step_run.failure = {"error": "spiff_instance_error", "message": message}
-        step_run.last_modified_by = az_ident
-        self.db.add(step_run)
-        self.db.commit()
-
-    def advance_after_task(
-        self,
-        run: ProcessRun,
-        step_run: ProcessStepRun,
-        az_ident: str,
-        *,
-        instance_complete: bool = False,
-    ) -> None:
-        """Midlertidig statussynkronisering: steppet er fuldført, og næste step med en
-        Spiff-task venter på en handling. Er procesinstansen færdig (fx en afvisning, der
-        afslutter flowet), springes de resterende Spiff-steps over (``optional``/"skipped").
-        Kørslens status
-        følger via commit-eventet."""
-        step_run.status = StepRunStatus.SUCCESS
-        step_run.last_modified_by = az_ident
-        self.db.add(step_run)
-        later = [
-            s
-            for s in live_steps(run)
-            if (s.step_index or 0) > (step_run.step_index or 0)
-            and s.status == StepRunStatus.PENDING
-        ]
-        if instance_complete:
-            # Spiff-tasks, der aldrig kommer; andre steps (fx fra robotter) røres ikke.
-            for s in later:
-                if step_meta(s).get("spiff_task_spec"):
-                    s.status = StepRunStatus.OPTIONAL
-                    self.db.add(s)
-            self.db.commit()
-            return
-        nxt = next((s for s in later if step_meta(s).get("spiff_task_spec")), None)
-        if nxt is not None:
-            nxt.status = StepRunStatus.ACTION_REQUIRED
-            self.db.add(nxt)
-        self.db.commit()
 
     def _rerun(self, step_run: ProcessStepRun) -> CloseResponse:
         try:

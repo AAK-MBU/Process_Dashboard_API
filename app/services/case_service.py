@@ -32,16 +32,15 @@ from app.models import (
     ProcessRun,
     ProcessRunParticipant,
     ProcessStep,
-    StepRunStatus,
     WorkflowType,
     normalize_az_ident,
     normalize_group_key,
 )
 from app.models.v2 import CaseV2, WorkflowTypePublic
-from app.services import form_cache
+from app.services import form_cache, notifications
 from app.services.access_service import RunAccessService
 from app.services.run_service import ProcessRunService, _escape_like, _parse_statuses
-from app.services.v2_runs import live_steps, step_meta
+from app.services.spiff_sync import reconcile_quietly
 from app.validation.forms import to_error_schema, validate_form
 
 logger = logging.getLogger(__name__)
@@ -530,7 +529,8 @@ class CaseService:
         ``meta.assign_from_start_field`` får feltets az-ident som deltager med ``act``,
         og steps med ``meta.assign_group_from_start_field`` får feltets sikkerhedsgruppe.
         Kørslen, step-runs og deltagere gemmes i samme transaktion som Spiff-kaldet;
-        fejler Spiff, rulles alt tilbage.
+        fejler Spiff, rulles alt tilbage. Bagefter afstemmes kørslen mod Spiff, og
+        ``run_started`` skrives til udbakken.
 
         Raises:
             CaseAccessDenied: Sagen er ukendt, eller brugeren har ikke sagsadgang
@@ -620,12 +620,13 @@ class CaseService:
             raise
         run.spiff_instance_id = instance_id
         self.db.add(run)
-        self.db.flush()
-        # Midlertidig statussynkronisering: første step med en Spiff-task venter.
-        first = next((s for s in live_steps(run) if step_meta(s).get("spiff_task_spec")), None)
-        if first is not None:
-            first.status = StepRunStatus.ACTION_REQUIRED
-            self.db.add(first)
         self.db.commit()
+        run_id = run.id
+        # Status kommer fra Spiff: afstem straks, så første opgave vises med det samme
+        # (hændelser fra Spiff under starten kan ikke kobles, før kørslen er gemt).
+        reconcile_quietly(self.db, spiff, run_id)
+        run = self.db.get(ProcessRun, run_id)
+        if notifications.enqueue_run_started(self.db, run):
+            self.db.commit()
         self.db.refresh(run)
         return run

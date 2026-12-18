@@ -15,13 +15,16 @@ To leveringsformer understøttes på samme port:
   med ``NACK <årsag>``, og Spiff dropper den. Ukvitterede hændelser sendes igen ved næste
   forbindelse.
 
-Modtagne hændelser lægges i en ringbuffer i hukommelsen, logges som én linje hver og kan
-skrives til en JSONL-fil. Bufferen læses af ``GET /api/v1/admin/spiff-events``.
+Hver hændelse gemmes i databasen (``spiff_event``) og behandles, før den kvitteres
+(``handler``, normalt ``app.services.spiff_sync.store_and_apply``): run, step og step-run
+findes, og step-status sættes. Kan hændelsen ikke gemmes (fx fordi databasen er nede),
+kvitteres den ikke; forbindelsen lukkes, og Spiff sender den igen. Hændelserne behandles
+én ad gangen på tværs af forbindelser, så rækkefølgen pr. forbindelse holder.
 
-DEV: Lytteren opsamler kun. Hændelserne skrives ikke til databasen og ændrer ikke
-step-status; den kobling (``process_instance_id`` → run, ``task_spec`` → step) findes ikke
-endnu. Bufferen er pr. proces og tømmes ved genstart, så den forudsætter én uvicorn-worker.
-Forbindelser har ingen godkendelse ud over ``SPIFF_EVENTS_ALLOWED_HOSTS``.
+Desuden lægges hver hændelse i en ringbuffer i hukommelsen, logges som én linje og kan
+skrives til en JSONL-fil. Bufferen læses af ``GET /api/v1/admin/spiff-events``; den er pr.
+proces og tømmes ved genstart. Lytteren forudsætter én uvicorn-worker. Forbindelser har
+ingen godkendelse ud over ``SPIFF_EVENTS_ALLOWED_HOSTS`` og et eget Docker-netværk.
 """
 
 import asyncio
@@ -31,6 +34,7 @@ import socket
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -69,6 +73,7 @@ class ListenerStats:
         connections_rejected: Forbindelser afvist af ``SPIFF_EVENTS_ALLOWED_HOSTS``.
         events_total: Antal læste hændelser siden start.
         events_rejected: Linjer, der ikke kunne læses som JSON.
+        events_unstored: Hændelser, der ikke kunne gemmes og derfor ikke blev kvitteret.
         last_event_at: Unix-tid for seneste hændelse.
         last_error: Seneste fejltekst fra serveren.
     """
@@ -80,6 +85,7 @@ class ListenerStats:
     connections_rejected: int = 0
     events_total: int = 0
     events_rejected: int = 0
+    events_unstored: int = 0
     last_event_at: float | None = None
     last_error: str | None = None
 
@@ -209,8 +215,10 @@ class SpiffEventListener:
     Attributes:
         host: Adressen, serveren bindes til.
         port: TCP-porten.
-        store: Bufferen, hændelserne gemmes i.
+        store: Bufferen, hændelserne også lægges i.
         allowed_hosts: Værtsnavne eller IP'er, der må forbinde. Tom liste tillader alle.
+        handler: Gemmer og behandler én hændelse (kaldes i en tråd). Rejser den en
+            undtagelse, kvitteres hændelsen ikke. ``None`` = kun bufferen.
     """
 
     def __init__(
@@ -219,12 +227,15 @@ class SpiffEventListener:
         port: int,
         store: SpiffEventStore,
         allowed_hosts: list[str] | None = None,
+        handler: Callable[[dict[str, Any]], Any] | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self.store = store
         self.allowed_hosts = allowed_hosts or []
+        self.handler = handler
         self._server: asyncio.base_events.Server | None = None
+        self._lock = asyncio.Lock()
 
     async def start(self) -> bool:
         """Binder serveren til porten.
@@ -295,7 +306,10 @@ class SpiffEventListener:
                         continue
                 if not line:
                     continue
-                reply = self._receive(line, peer)
+                reply = await self._receive(line, peer)
+                if reply is None:
+                    # Ikke gemt: luk uden kvittering, så Spiff sender hændelsen igen.
+                    break
                 if ack_mode:
                     writer.write(reply)
                     await writer.drain()
@@ -311,8 +325,9 @@ class SpiffEventListener:
                 pass
             logger.info("Spiff event connection from %s closed", peer)
 
-    def _receive(self, line: bytes, peer: str) -> bytes:
-        """Gemmer én hændelseslinje og returnerer kvitteringslinjen til Spiff."""
+    async def _receive(self, line: bytes, peer: str) -> bytes | None:
+        """Gemmer én hændelseslinje og returnerer kvitteringslinjen til Spiff, eller
+        ``None``, når hændelsen ikke kunne gemmes."""
         try:
             event = json.loads(line)
             if not isinstance(event, dict):
@@ -321,6 +336,19 @@ class SpiffEventListener:
             self.store.stats.events_rejected += 1
             logger.warning("Spiff event from %s is not a JSON object; rejected", peer)
             return b"NACK invalid json\n"
+        if not event.get("id"):
+            self.store.stats.events_rejected += 1
+            logger.warning("Spiff event from %s has no id; rejected", peer)
+            return b"NACK event has no id\n"
+        if self.handler is not None:
+            async with self._lock:
+                try:
+                    await asyncio.to_thread(self.handler, event)
+                except Exception as e:  # noqa: BLE001 - alt, der forhindrer lagring
+                    self.store.stats.events_unstored += 1
+                    self.store.stats.last_error = f"store {event.get('id')}: {e}"
+                    logger.error("Spiff event %s could not be stored: %s", event.get("id"), e)
+                    return None
         entry = self.store.add(event, peer)
         logger.info(
             "Spiff event %s instance=%s task_spec=%s task_type=%s state=%s message=%s",

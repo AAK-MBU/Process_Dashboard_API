@@ -1,30 +1,45 @@
 """Admin-vedligeholdelse til API v2: sagens principaler, testdata for sagssystemet og
-gruppeopslaget, workflowtyper og steps' v2-opsætning (``process_step.meta``).
+gruppeopslaget, workflowtyper, steps' v2-opsætning (``process_step.meta``),
+notifikationsregler, udbakken, gruppepostkasser og afstemning af en kørsel mod Spiff.
 
 Alle endpoints kræver en admin-nøgle.
 """
 
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlmodel import delete, select
 
 from app.api.dependencies import RequireAdminKey, RunAccessServiceDep
 from app.db.database import SessionDep
+from app.integrations.spiff import SpiffClient, SpiffError, get_spiff_client
 from app.models import (
     CasePrincipalRow,
+    GroupMailbox,
+    GroupMailboxRow,
     MockCaseCreate,
     MockCaseSystemCase,
     MockGroupMembers,
     MockSecurityGroupMember,
+    NotificationEvent,
+    NotificationOutbox,
+    NotificationPublic,
+    NotificationRecipients,
+    NotificationRule,
+    NotificationRuleIn,
+    NotificationRulePublic,
+    OutboxStatus,
     PrincipalType,
     Process,
+    ProcessRun,
     ProcessStep,
     WorkflowType,
     WorkflowTypeCreate,
     normalize_az_ident,
     normalize_group_key,
 )
+from app.models.notifications import naive_utc_now
+from app.services import notifications, spiff_sync
 
 router = APIRouter()
 
@@ -234,3 +249,222 @@ def put_step_meta(
     session.commit()
     session.refresh(step)
     return dict(step.meta or {})
+
+
+# --- Notifikationer ----------------------------------------------------------------------
+
+
+def _live_process(session, process_id: int) -> Process:
+    process = session.get(Process, process_id)
+    if process is None or process.deleted_at is not None:
+        raise HTTPException(status_code=404, detail=f"Process {process_id} not found")
+    return process
+
+
+def _rule_public(rule: NotificationRule) -> NotificationRulePublic:
+    return NotificationRulePublic.model_validate(rule, from_attributes=True)
+
+
+@router.get(
+    "/processes/{process_id}/notification-rules",
+    response_model=list[NotificationRulePublic],
+    summary="[Admin] Processens notifikationsregler",
+)
+def get_notification_rules(
+    process_id: int, session: SessionDep, admin_key: RequireAdminKey
+) -> list[NotificationRulePublic]:
+    _live_process(session, process_id)
+    rules = session.exec(
+        select(NotificationRule)
+        .where(NotificationRule.process_id == process_id)
+        .order_by(NotificationRule.id)
+    ).all()
+    return [_rule_public(rule) for rule in rules]
+
+
+@router.put(
+    "/processes/{process_id}/notification-rules",
+    response_model=list[NotificationRulePublic],
+    summary="[Admin] Erstat processens notifikationsregler",
+    description=(
+        "Hele listen erstattes; ``[]`` fjerner alle regler. ``event``: step_ready, "
+        "run_started, due_soon, overdue, run_completed. ``recipients``: assignees "
+        "(deltagere med act på steppet), run_starter, address (kræver ``address``). "
+        "``case_worker`` afvises: sagens principaler har endnu ingen rolle. "
+        "``offset_days`` (dage før fristen) bruges kun med due_soon (standard 1). "
+        "``template`` er en valgfri brødtekst med {process}, {step}, {case_number}, "
+        "{due_date} og {link}."
+    ),
+)
+def put_notification_rules(
+    process_id: int,
+    session: SessionDep,
+    admin_key: RequireAdminKey,
+    rules: list[NotificationRuleIn] = Body(...),
+) -> list[NotificationRulePublic]:
+    _live_process(session, process_id)
+    step_ids = set(
+        session.exec(
+            select(ProcessStep.id).where(
+                ProcessStep.process_id == process_id, ProcessStep.deleted_at.is_(None)
+            )
+        ).all()
+    )
+    for index, rule in enumerate(rules):
+        where = f"rules[{index}]"
+        if rule.recipients == NotificationRecipients.CASE_WORKER:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{where}: case_worker er ikke understøttet endnu "
+                    "(sagens principaler har ingen rolle, der udpeger sagsbehandleren)"
+                ),
+            )
+        if rule.recipients == NotificationRecipients.ADDRESS and not (rule.address or "").strip():
+            raise HTTPException(status_code=400, detail=f"{where}: address mangler")
+        if rule.recipients != NotificationRecipients.ADDRESS and rule.address:
+            raise HTTPException(
+                status_code=400, detail=f"{where}: address bruges kun med recipients=address"
+            )
+        if rule.offset_days is not None and rule.event != NotificationEvent.DUE_SOON:
+            raise HTTPException(
+                status_code=400, detail=f"{where}: offset_days bruges kun med due_soon"
+            )
+        if rule.step_id is not None and rule.step_id not in step_ids:
+            raise HTTPException(
+                status_code=400, detail=f"{where}: step {rule.step_id} hører ikke til processen"
+            )
+    session.exec(delete(NotificationRule).where(NotificationRule.process_id == process_id))
+    now = naive_utc_now()
+    created = []
+    for rule in rules:
+        row = NotificationRule(
+            process_id=process_id,
+            **rule.model_dump(),
+            created_at=now,
+            updated_at=now,
+        )
+        if row.address:
+            row.address = row.address.strip()
+        session.add(row)
+        created.append(row)
+    session.commit()
+    for row in created:
+        session.refresh(row)
+    return [_rule_public(row) for row in created]
+
+
+@router.get(
+    "/notifications",
+    response_model=list[NotificationPublic],
+    summary="[Admin] Udbakken (sendte, ventende og fejlede beskeder)",
+)
+def list_notifications(
+    session: SessionDep,
+    admin_key: RequireAdminKey,
+    status_filter: OutboxStatus | None = Query(None, alias="status"),
+    run_id: int | None = Query(None),
+    event: NotificationEvent | None = Query(None),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+) -> list[NotificationPublic]:
+    statement = select(NotificationOutbox)
+    if status_filter is not None:
+        statement = statement.where(NotificationOutbox.status == status_filter)
+    if run_id is not None:
+        statement = statement.where(NotificationOutbox.run_id == run_id)
+    if event is not None:
+        statement = statement.where(NotificationOutbox.event == event)
+    rows = session.exec(
+        statement.order_by(NotificationOutbox.id.desc()).offset(offset).limit(limit)
+    ).all()
+    return [NotificationPublic.model_validate(row, from_attributes=True) for row in rows]
+
+
+@router.post(
+    "/notifications/{notification_id}/resend",
+    response_model=NotificationPublic,
+    summary="[Admin] Send en fejlet besked igen",
+    description="Beskeden sættes i kø igen med nulstillede forsøg. 409 hvis den ikke er fejlet.",
+)
+def resend_notification(
+    notification_id: int, session: SessionDep, admin_key: RequireAdminKey
+) -> NotificationPublic:
+    row = session.get(NotificationOutbox, notification_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Notification {notification_id} not found")
+    if row.status != OutboxStatus.FAILED:
+        raise HTTPException(status_code=409, detail="Kun fejlede beskeder kan sendes igen")
+    row = notifications.resend(session, row)
+    return NotificationPublic.model_validate(row, from_attributes=True)
+
+
+@router.get(
+    "/group-mailboxes",
+    response_model=list[GroupMailboxRow],
+    summary="[Admin] Postkasser for sikkerhedsgrupper",
+)
+def list_group_mailboxes(session: SessionDep, admin_key: RequireAdminKey) -> list[GroupMailboxRow]:
+    rows = session.exec(select(GroupMailbox).order_by(GroupMailbox.group_key)).all()
+    return [GroupMailboxRow.model_validate(row, from_attributes=True) for row in rows]
+
+
+@router.put(
+    "/group-mailboxes",
+    response_model=GroupMailboxRow,
+    summary="[Admin] Opret eller ret en gruppes postkasse",
+)
+def put_group_mailbox(
+    body: GroupMailboxRow, session: SessionDep, admin_key: RequireAdminKey
+) -> GroupMailboxRow:
+    try:
+        key = normalize_group_key(body.group_key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if "@" not in body.email:
+        raise HTTPException(status_code=400, detail="email skal være en mailadresse")
+    row = session.get(GroupMailbox, key) or GroupMailbox(group_key=key, email=body.email)
+    row.email = body.email.strip()
+    row.name = body.name
+    session.add(row)
+    session.commit()
+    return GroupMailboxRow(group_key=key, email=row.email, name=row.name)
+
+
+@router.delete(
+    "/group-mailboxes/{group_key}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="[Admin] Fjern en gruppes postkasse",
+)
+def delete_group_mailbox(group_key: str, session: SessionDep, admin_key: RequireAdminKey) -> None:
+    row = session.get(GroupMailbox, group_key)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Group mailbox {group_key} not found")
+    session.delete(row)
+    session.commit()
+
+
+# --- Afstemning mod Spiff ------------------------------------------------------------------
+
+
+@router.post(
+    "/runs/{run_id}/reconcile",
+    response_model=dict[str, int],
+    summary="[Admin] Afstem en kørsel mod Spiff nu",
+    description="Læser instansens task-info og status i Spiff og retter step-status. "
+    "502 hvis Spiff ikke svarer.",
+)
+def reconcile_run_now(
+    run_id: int,
+    session: SessionDep,
+    admin_key: RequireAdminKey,
+    spiff: SpiffClient = Depends(get_spiff_client),
+) -> dict[str, int]:
+    run = session.get(ProcessRun, run_id)
+    if run is None or run.deleted_at is not None:
+        raise HTTPException(status_code=404, detail=f"Process run {run_id} not found")
+    try:
+        changed = spiff_sync.reconcile_run(session, spiff, run_id)
+    except SpiffError as e:
+        raise HTTPException(status_code=502, detail="Spiff is unavailable") from e
+    return {"changed": changed}

@@ -175,7 +175,7 @@ def test_start_run_creates_run_with_spiff_instance(client, user, session, seeded
         "pending",
     ]
     action = run["steps"][0]["action_element"]
-    assert action["title"] == "Beskriv anmodningen"
+    assert action["title"] == "Anmodning oprettet"  # stepets navn; lister kalder ikke Spiff
     assert action["actions"][0]["label"] == "Åbn opgave"
     assert action["actions"][0]["expects"] == "view"
     stored = session.get(ProcessRun, run["id"])
